@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import '../models/transcript_models.dart';
 import 'vector_math.dart';
 
