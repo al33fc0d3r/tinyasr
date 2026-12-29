@@ -175,3 +175,34 @@ Total file size: **`116.4 MB` (`110.94 MiB` compressed, `118.36 MiB` uncompresse
 - **Stage battery/thermal attribution:** Because Android platform channels execute on the UI isolate while native stages run in a worker isolate, stage start/end battery and thermal readings are captured on stage-transition progress messages; very fast stages (e.g., clustering < 100 ms) may inherit the run-start/run-end values.
 - **Android 15+ `dataSync` foreground service limit:** Android 15 caps `dataSync` foreground services at 6 hours per 24-hour period, which comfortably exceeds 1–2 hour meetings.
 - **Optional Phase 2 (`pyannote segmentation-3.0`):** Not implemented yet; if VAD misses too much far-field speech even at threshold `0.30`, Phase 2 can reuse `libonnxruntime.so` bundled by `sherpa_onnx`.
+
+---
+
+## 9. Follow-up: Device Bug 1 (ASR ~0 words) & Bug 2 (Stereo Check)
+
+### Bug 1 Audit (`tinyasr` returning 7 / 0 words on 24 s device runs `20261229_144528_233`, `20261229_144801_138`)
+Checked all three requested invariants:
+- **(a) Sample format:** `StreamingWavReader.readMonoChunkSync` reads signed 16-bit little-endian PCM, averages across channels (`sum / (ch * 32768.0)`), and emits mono `Float32List` in `[-1.0, 1.0]` at the WAV header sample rate (now logs `tinyasr_unexpected_sample_rate` warning if `!= 16000`).
+- **(b) Pointer lifetime & count:** `pcmPtr = calloc<ffi.Float>(chunkFrames)` (`160000` samples) stays valid across every `tinyasr_file_push`, `drainNext()`, and `tinyasr_file_finish`, and is freed only in `finally`. `n` passed to `tinyasr_file_push` is `samples.length` (sample count, not byte count).
+- **(c) Drain loop & string copy:** `drainNext()` loops until `tinyasr_file_next` returns `nullptr` after every push and again after `tinyasr_file_finish`, copying each C string via `resPtr.cast<Utf8>().toDartString()` before the next call and parsing JSON arrays of `{text, start, end}`.
+
+Extracted `lib/data/services/tinyasr_runner.dart` (`transcribeWavWithTinyAsr`) shared identically by both `pipeline_runner.dart` and the automated integration test.
+- Added `test/fixtures/jfk.wav` (344 KB, public-domain 11 s speech clip) and `test/integration/tinyasr_ffi_test.dart` (also executed in CI against host `libtinyasr_ffi.so` + `en-es-it-pt.tzf` + `silero_vad.onnx`):
+  - Verified mono (`beam=1`, `threads=1`) and duplicated-stereo (`beam=1`, `threads=4`) produce `>= 15` words, identical transcripts, and byte-identical float32 dumps (`bytes == totalSamplesPushed * 4`, zero non-finite values, samples inside `[-1, 1]`).
+  - Upstream `tinyasr` `cargo test --release --features c-api`: **33/33 passed**.
+- **Diagnostic tooling added for real-device root-cause capture:**
+  - Unconditional logging of `tinyasr_push_chunk` stats (`min`, `max`, `mean`, `rms`, `zeroFraction`, `nonFiniteCount`, `first8Samples`, `sampleRate`, `inputChannels`), `tinyasr_first_next_verbatim` (raw UTF-8 string returned by first non-null `tinyasr_file_next`), and `tinyasr_drain_summary`.
+  - Setting **`Dump tinyasr float32 input (debug)`** (default off) writes the exact raw bytes from `pcmPtr` to `<runDir>/tinyasr_pushed_f32.raw` (with a separate confirmation-gated **Share float32 dump** button; never included in log export zips).
+  - Native helpers `tinyasr_ffi_kernel_info` (logs `arch`, `i8mm`, `dotprod`, `neon`, `TINYASR_KERNEL`) and `tinyasr_ffi_set_kernel_override` (debug setting: `auto`, `f32`, `scalar`, `neon`, `dot`, `i8mm`, restart app after changing) so the user can test whether an `aarch64` SIMD kernel (`i8mm` / `dotprod`) vs `f32` or `threads=1` accounts for the device discrepancy. (Exported `tinyasr_*` symbol count is now **32**.)
+
+*(No root-cause bug was reproduced on x86_64 Dart FFI; the next device run with verbatim `tinyasr_first_next_verbatim`, chunk stats, `kernelInfo`, and optional `tinyasr_pushed_f32.raw` / `kernel=f32` / `threads=1` will pinpoint whether the issue is `aarch64` kernel code, multi-threading, or the device audio stream.)*
+
+### Bug 2 Fix (Stereo Duplicated-Mono Detection & `CAMCORDER` Probe)
+- Updated `WavRecorder.kt`:
+  - `duplicatedMono = (corr != null && corr > 0.99) || identicalFrac > 0.5 || diffRms <= 1e-5`
+  - `channelsDistinct = !duplicatedMono`
+  - Returns `duplicatedMono` in `channelStats`, logs `stereo_duplicated_mono` warning in `events.jsonl`, and displays `DUPLICATED MONO` vs `REAL STEREO` clearly on `ResultsScreen`.
+  - Added a byte-alignment carry buffer around `AudioRecord.read` so odd-length reads can never swap L/R channel framing.
+  - Added `probeStereoSources(durationMs = 1500)` testing `UNPROCESSED`, `VOICE_RECOGNITION`, `CAMCORDER`, and `MIC` in stereo, logging `stereo_probe_result` into `app_events.jsonl` (now included in the exported logs ZIP) and showing a summary dialog via **Probe stereo sources (incl. CAMCORDER)** in Settings.
+- Updated `flutter test` suite: **21/21 passed**, `flutter analyze`: **0 issues**.
+
