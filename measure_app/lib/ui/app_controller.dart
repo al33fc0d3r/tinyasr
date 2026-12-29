@@ -18,7 +18,7 @@ import '../domain/diarization/clustering.dart';
 import '../domain/models/app_settings.dart';
 import '../domain/models/run_models.dart';
 
-const String kAppVersion = '0.1.0+1';
+const String kAppVersion = '0.2.0+2';
 const String kGitCommit = String.fromEnvironment('GIT_COMMIT', defaultValue: 'dev');
 const String kBuildType = kReleaseMode
     ? 'release'
