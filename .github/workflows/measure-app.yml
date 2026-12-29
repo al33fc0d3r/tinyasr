@@ -44,8 +44,12 @@ jobs:
           restore-keys: |
             cargo-ndk-${{ runner.os }}-
 
-      - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+      - name: Install cargo-ndk 4.1.2
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --version 4.1.2 --locked
+          fi
+          cargo ndk --version
 
       - name: Set up Android NDK 28.2.13676358
         run: |

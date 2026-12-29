@@ -92,6 +92,11 @@ Upstream `src/` was **not modified**.
    - Observation 2: AAPT2 silently decompressed `ta-te-kn-ml.tzf.gz` → `ta-te-kn-ml.tzf` (magic `545a4637` = `"TZF7"`) and `silero_vad.onnx.gz` → `silero_vad.onnx` (magic `08081206` = raw ONNX protobuf) inside `assets/flutter_assets/assets/models/`, stripping the `.gz` extension! That would have broken `rootBundle.load('assets/models/ta-te-kn-ml.tzf.gz')` / `gzip.decoder` on first run on a real phone.
      - Fix: Updated `scripts/fetch_models.sh` to decompress `../models/*.gz` into `assets/models/*.{tzf,onnx}` (APK ZIP DEFLATE compresses them right back to `36.93 MiB` and `1.85 MiB`), updated `pubspec.yaml` asset keys to `.tzf` / `.onnx`, removed `noCompress += listOf("gz")`, and updated `ModelManager` to write raw bytes while retaining a `0x1F 0x8B` gzip-magic fallback.
 
+7. **GitHub Actions workflow failed on `taiki-e/install-action@cargo-ndk` (run `52538273975`)**
+   - Exact error: `##[error]Unable to resolve action taiki-e/install-action@cargo-ndk, unable to find version cargo-ndk`.
+   - Cause: Invalid action ref (`taiki-e/install-action` uses `@v2` with `tool: cargo-ndk`, not `@cargo-ndk`).
+   - Fix: Replaced with `cargo install cargo-ndk --version 4.1.2 --locked` (matches local version, zero third-party action version risk). Also updated `sdkmanager` to install `build-tools;36.0.0` explicitly.
+
 ---
 
 ## 4. Discrepancies with the Brief
