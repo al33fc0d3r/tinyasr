@@ -61,6 +61,20 @@ class TinyAsrBindings {
   late final _tinyasr_ffi_init_logging = _tinyasr_ffi_init_loggingPtr
       .asFunction<void Function()>();
 
+  void tinyasr_ffi_kernel_info(
+    ffi.Pointer<ffi.Char> info_buf,
+    int info_buf_len,
+  ) {
+    return _tinyasr_ffi_kernel_info(info_buf, info_buf_len);
+  }
+
+  late final _tinyasr_ffi_kernel_infoPtr =
+      _lookup<
+        ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Char>, ffi.Size)>
+      >('tinyasr_ffi_kernel_info');
+  late final _tinyasr_ffi_kernel_info = _tinyasr_ffi_kernel_infoPtr
+      .asFunction<void Function(ffi.Pointer<ffi.Char>, int)>();
+
   void tinyasr_ffi_log_info(ffi.Pointer<ffi.Char> msg) {
     return _tinyasr_ffi_log_info(msg);
   }
@@ -80,6 +94,18 @@ class TinyAsrBindings {
       _lookup<ffi.NativeFunction<ffi.Uint32 Function()>>('tinyasr_ffi_ping');
   late final _tinyasr_ffi_ping = _tinyasr_ffi_pingPtr
       .asFunction<int Function()>();
+
+  int tinyasr_ffi_set_kernel_override(ffi.Pointer<ffi.Char> kernel) {
+    return _tinyasr_ffi_set_kernel_override(kernel);
+  }
+
+  late final _tinyasr_ffi_set_kernel_overridePtr =
+      _lookup<ffi.NativeFunction<ffi.Int Function(ffi.Pointer<ffi.Char>)>>(
+        'tinyasr_ffi_set_kernel_override',
+      );
+  late final _tinyasr_ffi_set_kernel_override =
+      _tinyasr_ffi_set_kernel_overridePtr
+          .asFunction<int Function(ffi.Pointer<ffi.Char>)>();
 
   void tinyasr_file_finish(ffi.Pointer<tinyasr_file> f) {
     return _tinyasr_file_finish(f);

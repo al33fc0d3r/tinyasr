@@ -1,10 +1,8 @@
 import 'dart:async';
-import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'package:ffi/ffi.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
 import '../../domain/diarization/attribution.dart';
@@ -14,9 +12,8 @@ import '../../domain/diarization/vector_math.dart';
 import '../../domain/models/app_settings.dart';
 import '../../domain/models/run_models.dart';
 import '../../domain/models/transcript_models.dart';
-import '../../domain/parsing/tinyasr_parser.dart';
-import '../../src/third_party/tinyasr_bindings.g.dart';
 import 'run_logger.dart';
+import 'tinyasr_runner.dart';
 import 'wav_reader.dart';
 
 class PipelineRequest {
@@ -40,6 +37,7 @@ class PipelineRequest {
     this.batteryStartPct,
     this.thermalStart,
     this.decodeVmHwmKb,
+    this.dumpFloatOutputPath,
   });
 
   final String runId;
@@ -61,6 +59,7 @@ class PipelineRequest {
   final int? batteryStartPct;
   final String? thermalStart;
   final int? decodeVmHwmKb;
+  final String? dumpFloatOutputPath;
 }
 
 class PipelineProgressUpdate {
@@ -572,6 +571,8 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
         'lang': 'ml',
         'beam': req.settings.asrBeam,
         'requestedThreads': req.settings.asrThreads,
+        'kernelOverride': req.settings.tinyAsrKernel,
+        'dumpTinyAsrInput': req.dumpFloatOutputPath != null,
       });
       sendProgress(
         'asr',
@@ -582,148 +583,46 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
         windowsTotal: windowCount,
       );
 
-      final dylib = ffi.DynamicLibrary.open('libtinyasr_ffi.so');
-      final bindings = TinyAsrBindings(dylib);
-      bindings.tinyasr_ffi_init_logging();
-
-      final infoBuf = calloc<ffi.Char>(512);
-      final errBuf = calloc<ffi.Char>(512);
-      ffi.Pointer<tinyasr_models> models = ffi.nullptr;
-      ffi.Pointer<tinyasr_file> fileSession = ffi.nullptr;
-
-      try {
-        final bigCores = bindings.tinyasr_android_pin_big_cores(infoBuf, 512);
-        final pinSummary = infoBuf.cast<Utf8>().toDartString();
-        final resolvedThreads = req.settings.asrThreads > 0
-            ? req.settings.asrThreads
-            : (bigCores > 0 ? bigCores : 1);
-
-        final version = bindings.tinyasr_version();
-        logger.log('tinyasr_init', fields: {
-          'apiVersion': version,
-          'bigCoresPinned': bigCores,
-          'pinSummary': pinSummary,
-          'threads': resolvedThreads,
-          'beam': req.settings.asrBeam,
-        });
-
-        final asrPathPtr = req.asrModelPath.toNativeUtf8();
-        final vadPathPtr = req.vadModelPath.toNativeUtf8();
-        try {
-          models = bindings.tinyasr_load_file(
-            asrPathPtr.cast(),
-            vadPathPtr.cast(),
-            errBuf,
-            512,
-          );
-        } finally {
-          calloc.free(asrPathPtr);
-          calloc.free(vadPathPtr);
-        }
-        if (models == ffi.nullptr) {
-          final errMsg = errBuf.cast<Utf8>().toDartString();
-          logger.error('tinyasr_load_failed', fields: {'err': errMsg});
-          throw StateError('tinyasr_load_file failed: $errMsg');
-        }
-
-        bindings.tinyasr_set_threads(models, resolvedThreads);
-        final langPtr = 'ml'.toNativeUtf8();
-        try {
-          fileSession = bindings.tinyasr_file_new(
-            models,
-            langPtr.cast(),
-            req.settings.asrBeam,
-            errBuf,
-            512,
-          );
-        } finally {
-          calloc.free(langPtr);
-        }
-        if (fileSession == ffi.nullptr) {
-          final errMsg = errBuf.cast<Utf8>().toDartString();
-          logger.error('tinyasr_file_new_failed', fields: {'err': errMsg});
-          throw StateError('tinyasr_file_new failed: $errMsg');
-        }
-
-        void drainNext() {
-          while (true) {
-            final resPtr = bindings.tinyasr_file_next(fileSession);
-            if (resPtr == ffi.nullptr) break;
-            final jsonText = resPtr.cast<Utf8>().toDartString();
-            final chunkWords = parseTinyAsrWordsJson(jsonText);
-            words.addAll(chunkWords);
-          }
-        }
-
-        final asrReader = StreamingWavReader.openSync(req.playbackWavPath);
-        const pushChunkFrames = 16000 * 10; // 10 s (~640 KB float32)
-        final pcmPtr = calloc<ffi.Float>(pushChunkFrames);
-        try {
-          final totalFrames = asrReader.header.totalFrames;
-          var pos = 0;
-          var lastBucket = -1;
-
-          while (pos < totalFrames) {
-            final samples = asrReader.readMonoChunkSync(pos, pushChunkFrames);
-            if (samples.isEmpty) break;
-            pcmPtr.asTypedList(samples.length).setAll(0, samples);
-            bindings.tinyasr_file_push(fileSession, pcmPtr, samples.length);
-            drainNext();
-            pos += samples.length;
-
-            final decodedSec = bindings.tinyasr_file_position(fileSession);
-            final tinyProg = bindings.tinyasr_file_progress(fileSession);
-            final overallRatio = (decodedSec / safeAudioSec).clamp(0.0, 1.0);
-            final pct = (overallRatio * 100.0).floor();
-            final bucket = pct ~/ 5;
-            if (bucket > lastBucket) {
-              lastBucket = bucket;
-              final clampedPct = (bucket * 5).clamp(0, 100);
-              logger.log('stage_progress', fields: {
-                'stage': 'asr',
-                'pct': clampedPct,
-                'tinyasrFileProgress': tinyProg,
-                'decodedSec': decodedSec,
-                'words': words.length,
-                'vmRssKb': _readProcVmRssKb(),
-              });
-              sendProgress(
-                'asr',
-                overallRatio,
-                'Transcribing $clampedPct% (${words.length} words)',
-                vadSegments: vadSegCount,
-                windowsProcessed: windowCount,
-                windowsTotal: windowCount,
-                wordsCount: words.length,
-              );
-            }
-          }
-
-          bindings.tinyasr_file_finish(fileSession);
-          drainNext();
+      final asrRes = transcribeWavWithTinyAsr(
+        libraryPath: 'libtinyasr_ffi.so',
+        asrModelPath: req.asrModelPath,
+        vadModelPath: req.vadModelPath,
+        wavPath: req.playbackWavPath,
+        lang: 'ml',
+        beam: req.settings.asrBeam,
+        requestedThreads: req.settings.asrThreads,
+        pinBigCores: true,
+        kernelOverride: req.settings.tinyAsrKernel,
+        dumpFloatOutputPath: req.dumpFloatOutputPath,
+        logger: logger,
+        onProgress: ({
+          required overallRatio,
+          required wordsCount,
+          required decodedSec,
+          required tinyProg,
+        }) {
+          final pct = (overallRatio * 100.0).round().clamp(0, 100);
           sendProgress(
             'asr',
-            1.0,
-            'Transcription complete (${words.length} words)',
+            overallRatio,
+            'Transcribing $pct% ($wordsCount words)',
             vadSegments: vadSegCount,
             windowsProcessed: windowCount,
             windowsTotal: windowCount,
-            wordsCount: words.length,
+            wordsCount: wordsCount,
           );
-        } finally {
-          calloc.free(pcmPtr);
-          asrReader.closeSync();
-        }
-      } finally {
-        if (fileSession != ffi.nullptr) {
-          bindings.tinyasr_file_free(fileSession);
-        }
-        if (models != ffi.nullptr) {
-          bindings.tinyasr_free(models);
-        }
-        calloc.free(infoBuf);
-        calloc.free(errBuf);
-      }
+        },
+      );
+      words = asrRes.words;
+      sendProgress(
+        'asr',
+        1.0,
+        'Transcription complete (${words.length} words)',
+        vadSegments: vadSegCount,
+        windowsProcessed: windowCount,
+        windowsTotal: windowCount,
+        wordsCount: words.length,
+      );
 
       asrSw.stop();
       updatePeak();
@@ -741,6 +640,9 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
         'wallSec': asrWall,
         'rtf': asrWall / safeAudioSec,
         'words': words.length,
+        'finalPositionSec': asrRes.finalPositionSec,
+        'nextNonNullCount': asrRes.nextNonNullCount,
+        'nextEmptyArrayCount': asrRes.nextEmptyArrayCount,
         'vmHwmKb': _readProcVmHwmKb(),
       });
     }

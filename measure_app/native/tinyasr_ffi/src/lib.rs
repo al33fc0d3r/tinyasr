@@ -1,6 +1,8 @@
 #![allow(unsafe_code)]
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+#[cfg(target_os = "android")]
+use std::ffi::CString;
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::Once;
 
 // Pull in tinyasr so its #[unsafe(no_mangle)] C ABI symbols are linked into this cdylib.
@@ -343,5 +345,59 @@ pub extern "C" fn tinyasr_ffi_log_info(msg: *const c_char) {
         log_msg(ANDROID_LOG_INFO, s);
         #[cfg(not(target_os = "android"))]
         log_msg(4, s);
+    }
+}
+
+/// Writes detected CPU SIMD kernel features and current TINYASR_KERNEL env var to `info_buf`.
+#[unsafe(no_mangle)]
+pub extern "C" fn tinyasr_ffi_kernel_info(info_buf: *mut c_char, info_buf_len: usize) {
+    let env_val = std::env::var("TINYASR_KERNEL").unwrap_or_else(|_| "<unset>".to_owned());
+    #[cfg(target_arch = "aarch64")]
+    let summary = {
+        let i8mm = std::arch::is_aarch64_feature_detected!("i8mm");
+        let dotprod = std::arch::is_aarch64_feature_detected!("dotprod");
+        let neon = std::arch::is_aarch64_feature_detected!("neon");
+        format!("arch=aarch64 i8mm={i8mm} dotprod={dotprod} neon={neon} TINYASR_KERNEL={env_val}")
+    };
+    #[cfg(target_arch = "x86_64")]
+    let summary = {
+        let avx2 = std::arch::is_x86_feature_detected!("avx2");
+        let fma = std::arch::is_x86_feature_detected!("fma");
+        format!("arch=x86_64 avx2={avx2} fma={fma} TINYASR_KERNEL={env_val}")
+    };
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let summary = format!("arch=other TINYASR_KERNEL={env_val}");
+
+    #[cfg(target_os = "android")]
+    log_msg(ANDROID_LOG_INFO, &summary);
+    #[cfg(not(target_os = "android"))]
+    log_msg(4, &summary);
+    write_c_buf(info_buf, info_buf_len, &summary);
+}
+
+/// Sets or unsets `TINYASR_KERNEL` (`auto` or empty unsets) before first tinyasr decode.
+/// Returns 0 on success, non-zero on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn tinyasr_ffi_set_kernel_override(kernel: *const c_char) -> c_int {
+    let key = c"TINYASR_KERNEL";
+    if kernel.is_null() {
+        return unsafe { libc::unsetenv(key.as_ptr()) };
+    }
+    let Ok(s) = unsafe { CStr::from_ptr(kernel) }.to_str() else {
+        return -1;
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return unsafe { libc::unsetenv(key.as_ptr()) };
+    }
+    match trimmed {
+        "f32" | "scalar" | "neon" | "dot" | "i8mm" => {
+            if let Ok(val) = std::ffi::CString::new(trimmed) {
+                unsafe { libc::setenv(key.as_ptr(), val.as_ptr(), 1) }
+            } else {
+                -1
+            }
+        }
+        _ => -2,
     }
 }

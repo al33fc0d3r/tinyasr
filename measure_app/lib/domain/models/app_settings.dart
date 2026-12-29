@@ -15,6 +15,8 @@ class AppSettings {
     this.runSpeakers = true,
     this.maxK,
     this.includeTranscriptInLogs = true,
+    this.dumpTinyAsrInput = false,
+    this.tinyAsrKernel = 'auto',
   });
 
   /// One of: `AUTO`, `UNPROCESSED`, `VOICE_RECOGNITION`, `MIC`, `CAMCORDER`.
@@ -29,6 +31,11 @@ class AppSettings {
   final bool runSpeakers;
   final int? maxK;
   final bool includeTranscriptInLogs;
+  /// When true, writes the exact float32 PCM buffer pushed to `tinyasr_file_push`
+  /// into `<runDir>/tinyasr_pushed_f32.raw` for debugging.
+  final bool dumpTinyAsrInput;
+  /// Optional `TINYASR_KERNEL` override (`auto`, `f32`, `scalar`, `neon`, `dot`, `i8mm`).
+  final String tinyAsrKernel;
 
   /// Resolves `AUTO` based on device support reported by Android AudioManager.
   String resolveAudioSource({required bool unprocessedSupported}) {
@@ -51,6 +58,8 @@ class AppSettings {
     int? maxK,
     bool clearMaxK = false,
     bool? includeTranscriptInLogs,
+    bool? dumpTinyAsrInput,
+    String? tinyAsrKernel,
   }) {
     return AppSettings(
       audioSource: audioSource ?? this.audioSource,
@@ -65,6 +74,8 @@ class AppSettings {
       maxK: clearMaxK ? null : (maxK ?? this.maxK),
       includeTranscriptInLogs:
           includeTranscriptInLogs ?? this.includeTranscriptInLogs,
+      dumpTinyAsrInput: dumpTinyAsrInput ?? this.dumpTinyAsrInput,
+      tinyAsrKernel: tinyAsrKernel ?? this.tinyAsrKernel,
     );
   }
 
@@ -80,6 +91,8 @@ class AppSettings {
         'runSpeakers': runSpeakers,
         'maxK': maxK,
         'includeTranscriptInLogs': includeTranscriptInLogs,
+        'dumpTinyAsrInput': dumpTinyAsrInput,
+        'tinyAsrKernel': tinyAsrKernel,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -96,6 +109,8 @@ class AppSettings {
       maxK: (json['maxK'] as num?)?.toInt(),
       includeTranscriptInLogs:
           json['includeTranscriptInLogs'] as bool? ?? true,
+      dumpTinyAsrInput: json['dumpTinyAsrInput'] as bool? ?? false,
+      tinyAsrKernel: json['tinyAsrKernel'] as String? ?? 'auto',
     );
   }
 
