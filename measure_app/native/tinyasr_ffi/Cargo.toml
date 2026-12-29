@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "tinyasr_ffi"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Android cdylib wrapper exporting tinyasr C API plus Android big-core pinning and panic logging."
+
+[lib]
+name = "tinyasr_ffi"
+crate-type = ["cdylib"]
+
+[dependencies]
+tinyasr = { path = "../../..", features = ["c-api", "std"] }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "none"

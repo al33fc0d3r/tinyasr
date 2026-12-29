@@ -1,0 +1,42 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# Flutter/Dart/Pub related
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Android generated files
+android/app/src/main/jniLibs/arm64-v8a/libtinyasr_ffi.so
+android/local.properties
+android/.gradle/
+android/captures/
+android/gradlew
+android/gradlew.bat
+
+# Fetched / staged model assets (run scripts/fetch_models.sh)
+assets/models/
+
+# Rust wrapper build output
+native/tinyasr_ffi/target/
+native/tinyasr_ffi/Cargo.lock

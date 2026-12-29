@@ -1,0 +1,48 @@
+# Third-Party Notices
+
+This application (`measure_app`) is distributed under GPL-3.0-or-later as part
+of the tinyasr repository (see `../LICENSE`). It incorporates or bundles the
+following open-source software and machine-learning models:
+
+## tinyasr and ASR model (`ta-te-kn-ml.tzf.gz`)
+- Source: https://github.com/dkaraush/tinyasr
+- Copyright: tinyasr contributors
+- License: GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
+- Notes: Linked via the `measure_app/native/tinyasr_ffi` Rust wrapper crate
+  without modifying upstream `src/`.
+
+## sherpa-onnx (Flutter package `sherpa_onnx` 2.0.4)
+- Source: https://github.com/k2-fsa/sherpa-onnx
+- Copyright: k2-fsa / Xiaomi Corporation and contributors
+- License: Apache License 2.0 (`Apache-2.0`)
+- Notes: Confirmed via GitHub repository license metadata
+  (`repos/k2-fsa/sherpa-onnx/license`).
+
+## ONNX Runtime (bundled by `sherpa_onnx_android_arm64`)
+- Source: https://github.com/microsoft/onnxruntime
+- Copyright: Microsoft Corporation
+- License: MIT License (`MIT`)
+
+## Silero VAD (`silero_vad.onnx.gz`)
+- Source: https://github.com/snakers4/silero-vad
+- Copyright: Silero Team
+- License: MIT License (`MIT`)
+- Notes: Confirmed via GitHub repository license metadata
+  (`repos/snakers4/silero-vad/license`).
+
+## 3D-Speaker CAM++ zh-en (`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`)
+- Model repo: https://github.com/modelscope/3D-Speaker
+- Download URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+- Copyright: 3D-Speaker contributors, Alibaba DAMO Academy (ModelScope `iic`)
+- License: Apache License 2.0 (`Apache-2.0`)
+- SHA-256: `53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b`
+- Size: 28,281,165 bytes
+- Notes: Upstream repository license confirmed via GitHub API
+  (`repos/modelscope/3D-Speaker/license` -> `Apache-2.0`). Weights are NOT
+  committed to git; run `scripts/fetch_models.sh` before building.
+  (ModelScope model-card terms were not independently scraped from China-hosted
+  pages; verify before commercial redistribution if different terms are added.)
+
+## Optional Phase-2 Model (NOT bundled in this build)
+- pyannote `segmentation-3.0`: MIT License (`MIT`), not included or downloaded
+  by this Phase-1 build.
