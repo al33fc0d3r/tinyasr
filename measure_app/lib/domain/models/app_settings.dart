@@ -1,0 +1,117 @@
+import 'dart:convert';
+import 'dart:io';
+
+/// Persistent measurement configuration passed into each run.
+class AppSettings {
+  const AppSettings({
+    this.audioSource = 'AUTO', // AUTO -> UNPROCESSED if supported else VOICE_RECOGNITION
+    this.stereo = true,
+    this.asrBeam = 1, // Fixed default 1 due to tinyasr beam=4 drop bug.
+    this.asrThreads = 0, // 0 = auto (big core count from tinyasr_android_pin_big_cores)
+    this.vadThreshold = 0.5,
+    this.clusterThreshold = 0.35,
+    this.centering = false,
+    this.runAsr = true,
+    this.runSpeakers = true,
+    this.maxK,
+    this.includeTranscriptInLogs = true,
+  });
+
+  /// One of: `AUTO`, `UNPROCESSED`, `VOICE_RECOGNITION`, `MIC`, `CAMCORDER`.
+  final String audioSource;
+  final bool stereo;
+  final int asrBeam;
+  final int asrThreads;
+  final double vadThreshold;
+  final double clusterThreshold;
+  final bool centering;
+  final bool runAsr;
+  final bool runSpeakers;
+  final int? maxK;
+  final bool includeTranscriptInLogs;
+
+  /// Resolves `AUTO` based on device support reported by Android AudioManager.
+  String resolveAudioSource({required bool unprocessedSupported}) {
+    if (audioSource == 'AUTO') {
+      return unprocessedSupported ? 'UNPROCESSED' : 'VOICE_RECOGNITION';
+    }
+    return audioSource;
+  }
+
+  AppSettings copyWith({
+    String? audioSource,
+    bool? stereo,
+    int? asrBeam,
+    int? asrThreads,
+    double? vadThreshold,
+    double? clusterThreshold,
+    bool? centering,
+    bool? runAsr,
+    bool? runSpeakers,
+    int? maxK,
+    bool clearMaxK = false,
+    bool? includeTranscriptInLogs,
+  }) {
+    return AppSettings(
+      audioSource: audioSource ?? this.audioSource,
+      stereo: stereo ?? this.stereo,
+      asrBeam: asrBeam ?? this.asrBeam,
+      asrThreads: asrThreads ?? this.asrThreads,
+      vadThreshold: vadThreshold ?? this.vadThreshold,
+      clusterThreshold: clusterThreshold ?? this.clusterThreshold,
+      centering: centering ?? this.centering,
+      runAsr: runAsr ?? this.runAsr,
+      runSpeakers: runSpeakers ?? this.runSpeakers,
+      maxK: clearMaxK ? null : (maxK ?? this.maxK),
+      includeTranscriptInLogs:
+          includeTranscriptInLogs ?? this.includeTranscriptInLogs,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'audioSource': audioSource,
+        'stereo': stereo,
+        'asrBeam': asrBeam,
+        'asrThreads': asrThreads,
+        'vadThreshold': vadThreshold,
+        'clusterThreshold': clusterThreshold,
+        'centering': centering,
+        'runAsr': runAsr,
+        'runSpeakers': runSpeakers,
+        'maxK': maxK,
+        'includeTranscriptInLogs': includeTranscriptInLogs,
+      };
+
+  factory AppSettings.fromJson(Map<String, dynamic> json) {
+    return AppSettings(
+      audioSource: json['audioSource'] as String? ?? 'AUTO',
+      stereo: json['stereo'] as bool? ?? true,
+      asrBeam: (json['asrBeam'] as num?)?.toInt() ?? 1,
+      asrThreads: (json['asrThreads'] as num?)?.toInt() ?? 0,
+      vadThreshold: (json['vadThreshold'] as num?)?.toDouble() ?? 0.5,
+      clusterThreshold: (json['clusterThreshold'] as num?)?.toDouble() ?? 0.35,
+      centering: json['centering'] as bool? ?? false,
+      runAsr: json['runAsr'] as bool? ?? true,
+      runSpeakers: json['runSpeakers'] as bool? ?? true,
+      maxK: (json['maxK'] as num?)?.toInt(),
+      includeTranscriptInLogs:
+          json['includeTranscriptInLogs'] as bool? ?? true,
+    );
+  }
+
+  static Future<AppSettings> load(File file) async {
+    try {
+      if (!file.existsSync()) return const AppSettings();
+      final raw = await file.readAsString();
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      return AppSettings.fromJson(map);
+    } catch (_) {
+      return const AppSettings();
+    }
+  }
+
+  Future<void> save(File file) async {
+    await file.parent.create(recursive: true);
+    await file.writeAsString(jsonEncode(toJson()), flush: true);
+  }
+}
