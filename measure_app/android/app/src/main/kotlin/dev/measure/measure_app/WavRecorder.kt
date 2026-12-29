@@ -34,16 +34,8 @@ class WavRecorder(private val context: Context) {
     @Volatile private var droppedReads = 0L
     @Volatile private var lastError: String? = null
 
-    // Correlation accumulators over first 10 seconds (160,000 stereo frames).
-    private val maxCorrFrames = 160_000L
-    private var corrFrames = 0L
-    private var sumL = 0.0
-    private var sumR = 0.0
-    private var sumL2 = 0.0
-    private var sumR2 = 0.0
-    private var sumLR = 0.0
-    private var sumDiff2 = 0.0
-    private var identicalFrames = 0L
+    private val maxCorrFrames = 160_000L // first 10 s at 16 kHz
+    private var statsAcc = StereoStatsAccumulator(maxCorrFrames)
 
     val currentDurationSec: Double
         get() {
@@ -65,14 +57,7 @@ class WavRecorder(private val context: Context) {
         totalBytesWritten = 0L
         droppedReads = 0L
         lastError = null
-        corrFrames = 0L
-        sumL = 0.0
-        sumR = 0.0
-        sumL2 = 0.0
-        sumR2 = 0.0
-        sumLR = 0.0
-        sumDiff2 = 0.0
-        identicalFrames = 0L
+        statsAcc = StereoStatsAccumulator(maxCorrFrames)
 
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         unprocessedSupported = am
@@ -129,7 +114,7 @@ class WavRecorder(private val context: Context) {
                     fallbackNotes.add("getMinBufferSize failed ($minBuf) for $srcName ch=$chCount")
                     continue
                 }
-                val bufSize = (minBuf * 4).coerceAtLeast(16000 * chCount * 2) // >= 0.5s buffer
+                val bufSize = (minBuf * 4).coerceAtLeast(16000 * chCount * 2) // >= 0.5 s buffer
                 try {
                     val rec = AudioRecord(
                         srcConst,
@@ -190,19 +175,32 @@ class WavRecorder(private val context: Context) {
         activeMicrophones = readActiveMicrophones(rec)
         isRecording = true
 
+        val frameBytes = actualChannels * 2
         recordingThread = Thread({
             val buf = ByteArray(minOf(chosenBufferSize, 16384))
+            val carry = ByteArray(frameBytes)
+            var carryLen = 0
+            val combined = ByteArray(buf.size + frameBytes)
             try {
                 while (isRecording) {
                     val read = rec.read(buf, 0, buf.size)
                     if (read > 0) {
-                        val aligned = read - (read % (actualChannels * 2))
+                        val total = carryLen + read
+                        if (carryLen > 0) {
+                            System.arraycopy(carry, 0, combined, 0, carryLen)
+                        }
+                        System.arraycopy(buf, 0, combined, carryLen, read)
+                        val aligned = total - (total % frameBytes)
                         if (aligned > 0) {
-                            bos.write(buf, 0, aligned)
+                            bos.write(combined, 0, aligned)
                             totalBytesWritten += aligned
-                            if (actualChannels == 2 && corrFrames < maxCorrFrames) {
-                                accumulateCorrelation(buf, aligned)
+                            if (actualChannels == 2 && statsAcc.frames < maxCorrFrames) {
+                                statsAcc.accumulate(combined, aligned)
                             }
+                        }
+                        carryLen = total - aligned
+                        if (carryLen > 0) {
+                            System.arraycopy(combined, aligned, carry, 0, carryLen)
                         }
                     } else if (read < 0) {
                         droppedReads++
@@ -261,7 +259,7 @@ class WavRecorder(private val context: Context) {
             patchWavHeader(outFile, totalBytesWritten)
         }
 
-        val stats = buildCorrelationStats()
+        val stats = if (actualChannels == 2) statsAcc.toMap(sampleRate) else null
         return mapOf(
             "path" to outFile?.absolutePath,
             "requestedSource" to requestedSourceName,
@@ -282,55 +280,196 @@ class WavRecorder(private val context: Context) {
         )
     }
 
-    private fun accumulateCorrelation(buf: ByteArray, length: Int) {
-        val bb = ByteBuffer.wrap(buf, 0, length).order(ByteOrder.LITTLE_ENDIAN)
-        val frames = length / 4
-        var i = 0
-        while (i < frames && corrFrames < maxCorrFrames) {
-            val lRaw = bb.short.toInt()
-            val rRaw = bb.short.toInt()
-            val l = lRaw / 32768.0
-            val r = rRaw / 32768.0
-            sumL += l
-            sumR += r
-            sumL2 += l * l
-            sumR2 += r * r
-            sumLR += l * r
-            val diff = l - r
-            sumDiff2 += diff * diff
-            if (lRaw == rRaw) {
-                identicalFrames++
-            }
-            corrFrames++
-            i++
+    /**
+     * Probes each Android audio source in stereo mode for [durationMs] without saving audio,
+     * reporting whether each source delivers real stereo or duplicated mono (e.g. CAMCORDER vs UNPROCESSED).
+     */
+    @SuppressLint("MissingPermission")
+    fun probeStereoSources(durationMs: Int = 1500): List<Map<String, Any?>> {
+        if (isRecording) {
+            throw IllegalStateException("Stop active recording before probing stereo sources")
         }
+        val sources = listOf(
+            "UNPROCESSED" to MediaRecorder.AudioSource.UNPROCESSED,
+            "VOICE_RECOGNITION" to MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            "CAMCORDER" to MediaRecorder.AudioSource.CAMCORDER,
+            "MIC" to MediaRecorder.AudioSource.MIC,
+        )
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val unprocSupported = am
+            .getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED)
+            .equals("true", ignoreCase = true)
+
+        val results = mutableListOf<Map<String, Any?>>()
+        val targetFrames = (16000L * durationMs.coerceIn(500, 5000)) / 1000L
+
+        for ((name, srcConst) in sources) {
+            var rec: AudioRecord? = null
+            try {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    16000,
+                    AudioFormat.CHANNEL_IN_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBuf <= 0) {
+                    results.add(
+                        mapOf(
+                            "source" to name,
+                            "supported" to false,
+                            "error" to "getMinBufferSize returned $minBuf",
+                        )
+                    )
+                    continue
+                }
+                val bufSize = (minBuf * 4).coerceAtLeast(16000 * 4)
+                rec = AudioRecord(
+                    srcConst,
+                    16000,
+                    AudioFormat.CHANNEL_IN_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize
+                )
+                if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                    results.add(
+                        mapOf(
+                            "source" to name,
+                            "supported" to false,
+                            "error" to "AudioRecord state=${rec.state}",
+                        )
+                    )
+                    continue
+                }
+                val ch = rec.channelCount
+                val sr = rec.sampleRate
+                rec.startRecording()
+                if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    results.add(
+                        mapOf(
+                            "source" to name,
+                            "supported" to false,
+                            "error" to "recordingState=${rec.recordingState}",
+                        )
+                    )
+                    continue
+                }
+                val mics = readActiveMicrophones(rec)
+                val acc = StereoStatsAccumulator(targetFrames)
+                val buf = ByteArray(4096)
+                val deadline = System.currentTimeMillis() + durationMs + 1500L
+                val frameBytes = (ch * 2).coerceAtLeast(2)
+                var readErrors = 0
+                while (acc.frames < targetFrames && System.currentTimeMillis() < deadline) {
+                    val n = rec.read(buf, 0, buf.size)
+                    if (n > 0) {
+                        val aligned = n - (n % frameBytes)
+                        if (ch == 2 && aligned > 0) {
+                            acc.accumulate(buf, aligned)
+                        } else if (aligned > 0) {
+                            acc.frames += aligned / frameBytes
+                        }
+                    } else if (n < 0) {
+                        readErrors++
+                        if (readErrors > 10) break
+                    }
+                }
+                results.add(
+                    mapOf(
+                        "source" to name,
+                        "supported" to true,
+                        "unprocessedProperty" to unprocSupported,
+                        "sampleRate" to sr,
+                        "actualChannels" to ch,
+                        "activeMicrophones" to mics,
+                        "readErrors" to readErrors,
+                        "channelStats" to if (ch == 2) acc.toMap(sr) else null,
+                    )
+                )
+            } catch (t: Throwable) {
+                results.add(
+                    mapOf(
+                        "source" to name,
+                        "supported" to false,
+                        "error" to (t.message ?: t.javaClass.simpleName),
+                    )
+                )
+            } finally {
+                try {
+                    rec?.stop()
+                } catch (_: Throwable) {
+                }
+                try {
+                    rec?.release()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        return results
     }
 
-    private fun buildCorrelationStats(): Map<String, Any?>? {
-        if (actualChannels != 2 || corrFrames == 0L) return null
-        val n = corrFrames.toDouble()
-        val meanL = sumL / n
-        val meanR = sumR / n
-        val varL = (sumL2 / n) - (meanL * meanL)
-        val varR = (sumR2 / n) - (meanR * meanR)
-        val cov = (sumLR / n) - (meanL * meanR)
-        val denom = sqrt(varL.coerceAtLeast(0.0) * varR.coerceAtLeast(0.0))
-        val corr = if (denom > 1e-12) (cov / denom).coerceIn(-1.0, 1.0) else null
-        val leftRms = sqrt((sumL2 / n).coerceAtLeast(0.0))
-        val rightRms = sqrt((sumR2 / n).coerceAtLeast(0.0))
-        val diffRms = sqrt((sumDiff2 / n).coerceAtLeast(0.0))
-        val identicalFrac = identicalFrames.toDouble() / n
-        val distinct = identicalFrac < 0.99 && diffRms > 1e-5
-        return mapOf(
-            "framesAnalyzed" to corrFrames,
-            "secondsAnalyzed" to (corrFrames.toDouble() / sampleRate),
-            "correlation" to corr,
-            "leftRms" to leftRms,
-            "rightRms" to rightRms,
-            "diffRms" to diffRms,
-            "identicalFraction" to identicalFrac,
-            "channelsDistinct" to distinct,
-        )
+    private class StereoStatsAccumulator(private val maxFrames: Long) {
+        var frames = 0L
+        var sumL = 0.0
+        var sumR = 0.0
+        var sumL2 = 0.0
+        var sumR2 = 0.0
+        var sumLR = 0.0
+        var sumDiff2 = 0.0
+        var identicalFrames = 0L
+
+        fun accumulate(buf: ByteArray, length: Int) {
+            val bb = ByteBuffer.wrap(buf, 0, length).order(ByteOrder.LITTLE_ENDIAN)
+            val count = length / 4
+            var i = 0
+            while (i < count && frames < maxFrames) {
+                val lRaw = bb.short.toInt()
+                val rRaw = bb.short.toInt()
+                val l = lRaw / 32768.0
+                val r = rRaw / 32768.0
+                sumL += l
+                sumR += r
+                sumL2 += l * l
+                sumR2 += r * r
+                sumLR += l * r
+                val diff = l - r
+                sumDiff2 += diff * diff
+                if (lRaw == rRaw) {
+                    identicalFrames++
+                }
+                frames++
+                i++
+            }
+        }
+
+        fun toMap(sampleRate: Int): Map<String, Any?>? {
+            if (frames == 0L) return null
+            val n = frames.toDouble()
+            val meanL = sumL / n
+            val meanR = sumR / n
+            val varL = (sumL2 / n) - (meanL * meanL)
+            val varR = (sumR2 / n) - (meanR * meanR)
+            val cov = (sumLR / n) - (meanL * meanR)
+            val denom = sqrt(varL.coerceAtLeast(0.0) * varR.coerceAtLeast(0.0))
+            val corr = if (denom > 1e-12) (cov / denom).coerceIn(-1.0, 1.0) else null
+            val leftRms = sqrt((sumL2 / n).coerceAtLeast(0.0))
+            val rightRms = sqrt((sumR2 / n).coerceAtLeast(0.0))
+            val diffRms = sqrt((sumDiff2 / n).coerceAtLeast(0.0))
+            val identicalFrac = identicalFrames.toDouble() / n
+            // Treat correlation > 0.99, identicalFraction > 0.5, or negligible difference as duplicated mono.
+            val duplicatedMono = (corr != null && corr > 0.99) ||
+                identicalFrac > 0.5 ||
+                diffRms <= 1e-5
+            return mapOf(
+                "framesAnalyzed" to frames,
+                "secondsAnalyzed" to (frames.toDouble() / sampleRate.coerceAtLeast(1)),
+                "correlation" to corr,
+                "leftRms" to leftRms,
+                "rightRms" to rightRms,
+                "diffRms" to diffRms,
+                "identicalFraction" to identicalFrac,
+                "duplicatedMono" to duplicatedMono,
+                "channelsDistinct" to !duplicatedMono,
+            )
+        }
     }
 
     private fun readActiveMicrophones(rec: AudioRecord): List<Map<String, Any?>> {
@@ -370,13 +509,13 @@ class WavRecorder(private val context: Context) {
         header.putInt((36L + dataLength).coerceAtMost(0xFFFFFFFFL).toInt())
         header.put("WAVE".toByteArray(Charsets.US_ASCII))
         header.put("fmt ".toByteArray(Charsets.US_ASCII))
-        header.putInt(16) // PCM fmt chunk size
-        header.putShort(1) // PCM format
+        header.putInt(16)
+        header.putShort(1)
         header.putShort(channels.toShort())
         header.putInt(sampleRate)
         header.putInt(byteRate)
         header.putShort(blockAlign.toShort())
-        header.putShort(16) // bits per sample
+        header.putShort(16)
         header.put("data".toByteArray(Charsets.US_ASCII))
         header.putInt(dataLength.coerceAtMost(0xFFFFFFFFL).toInt())
         out.write(header.array())

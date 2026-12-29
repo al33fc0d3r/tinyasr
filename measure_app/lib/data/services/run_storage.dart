@@ -31,6 +31,9 @@ class RunStorage {
   File recordedWavFile(String runId) => File(p.join(runDir(runId).path, 'recording.wav'));
   File decodedWavFile(String runId) =>
       File(p.join(runDir(runId).path, 'decoded_mono16k.wav'));
+  File tinyasrFloatDumpFile(String runId) =>
+      File(p.join(runDir(runId).path, 'tinyasr_pushed_f32.raw'));
+  File get appEventsFile => File(p.join(baseDir.path, 'app_events.jsonl'));
 
   Future<void> ensureDirs() async {
     await runsDir.create(recursive: true);
@@ -239,7 +242,7 @@ class RunStorage {
   }
 
   /// Builds the log-export ZIP containing ONLY logs, JSON results, RTTM files,
-  /// logcat dump, and `summary.txt`. Audio files are NEVER included.
+  /// logcat dump, `app_events.jsonl`, and `summary.txt`. Audio/raw files are NEVER included.
   Future<File> buildExportZip({
     required List<RunResult> runs,
     required bool includeTranscript,
@@ -252,6 +255,9 @@ class RunStorage {
       includeTranscript: includeTranscript,
       logcatText: (logcatPath != null && File(logcatPath).existsSync())
           ? await File(logcatPath).readAsString()
+          : null,
+      appEventsText: appEventsFile.existsSync()
+          ? await appEventsFile.readAsString()
           : null,
       readEventsJsonl: (runId) {
         final f = eventsFile(runId);
@@ -281,6 +287,7 @@ Uint8List buildExportZipBytes({
   required List<RunResult> runs,
   required bool includeTranscript,
   String? logcatText,
+  String? appEventsText,
   String? Function(String runId)? readEventsJsonl,
   String? Function(String runId)? readRttm,
 }) {
@@ -302,6 +309,10 @@ Uint8List buildExportZipBytes({
 
   if (logcatText != null && logcatText.isNotEmpty) {
     addTextFile('logcat.txt', logcatText);
+  }
+
+  if (appEventsText != null && appEventsText.isNotEmpty) {
+    addTextFile('app_events.jsonl', appEventsText);
   }
 
   for (final run in runs) {

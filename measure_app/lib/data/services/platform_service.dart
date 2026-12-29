@@ -61,6 +61,20 @@ class PlatformService {
     return res?.toDouble() ?? 0.0;
   }
 
+  Future<List<Map<String, dynamic>>> probeStereoSources({
+    int durationMs = 1500,
+  }) async {
+    final res = await _channel.invokeListMethod<dynamic>(
+      'probeStereoSources',
+      <String, dynamic>{'durationMs': durationMs},
+    );
+    if (res == null) return const [];
+    return res
+        .whereType<Map<Object?, Object?>>()
+        .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+        .toList();
+  }
+
   Future<Map<String, dynamic>?> pickAudioFile() async {
     final res = await _channel.invokeMapMethod<String, dynamic>('pickAudioFile');
     return res;

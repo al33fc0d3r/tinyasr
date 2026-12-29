@@ -616,6 +616,36 @@ class _ResultsScreenState extends State<ResultsScreen> {
               label: const Text('Share recording'),
               onPressed: _confirmShareRecording,
             ),
+            if (widget.controller.hasFloatDump(_run.runId))
+              OutlinedButton.icon(
+                icon: const Icon(Icons.bug_report_outlined),
+                label: const Text('Share float32 dump'),
+                onPressed: () async {
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text('Share tinyasr float32 dump?'),
+                      content: const Text(
+                        'This shares tinyasr_pushed_f32.raw containing the raw mono '
+                        'float32 meeting audio pushed to tinyasr. Continue?',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: const Text('Cancel'),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: const Text('Share .raw'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (ok == true) {
+                    await widget.controller.shareFloatDump(_run);
+                  }
+                },
+              ),
             TextButton.icon(
               icon: const Icon(Icons.delete_outline, color: Colors.red),
               label: const Text('Delete run', style: TextStyle(color: Colors.red)),
@@ -673,8 +703,9 @@ class _ResultsScreenState extends State<ResultsScreen> {
         if (channelStats != null)
           _kv(
             'Stereo check (first 10s)',
-            'corr=${channelStats["correlation"]?.toString() ?? "n/a"} '
-                'distinct=${channelStats["channelsDistinct"]} '
+            '${channelStats["duplicatedMono"] == true ? "DUPLICATED MONO" : "REAL STEREO"} · '
+                'corr=${channelStats["correlation"] is num ? (channelStats["correlation"] as num).toStringAsFixed(4) : "n/a"} · '
+                'distinct=${channelStats["channelsDistinct"]} · '
                 'identical=${((channelStats["identicalFraction"] as num? ?? 0) * 100).toStringAsFixed(1)}%',
           ),
         const Divider(),

@@ -3,13 +3,98 @@ import 'package:material_ui/material_ui.dart';
 import '../../../domain/models/app_settings.dart';
 import '../../app_controller.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.controller});
 
   final AppController controller;
 
   @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  bool _probing = false;
+
+  Future<void> _runStereoProbe() async {
+    if (_probing) return;
+    setState(() => _probing = true);
+    try {
+      final results = await widget.controller.probeStereoSources(durationMs: 1500);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Stereo source probe (1.5 s each)'),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final r in results) _buildProbeRow(r),
+                const SizedBox(height: 8),
+                const Text(
+                  'All results were logged to app_events.jsonl (included in log export zip).',
+                  style: TextStyle(fontSize: 11, color: Colors.black54),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Stereo probe failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _probing = false);
+    }
+  }
+
+  Widget _buildProbeRow(Map<String, dynamic> r) {
+    final src = r['source'] ?? '?';
+    if (r['supported'] != true) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Text('$src: unsupported (${r["error"] ?? "unknown"})',
+            style: const TextStyle(fontSize: 12, color: Colors.red)),
+      );
+    }
+    final ch = r['actualChannels'];
+    final stats = r['channelStats'] as Map<Object?, Object?>?;
+    if (stats == null) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Text('$src: ch=$ch (mono only)', style: const TextStyle(fontSize: 12)),
+      );
+    }
+    final corr = stats['correlation'];
+    final corrStr = corr is num ? corr.toStringAsFixed(4) : 'n/a';
+    final ident = ((stats['identicalFraction'] as num? ?? 0) * 100).toStringAsFixed(1);
+    final dup = stats['duplicatedMono'] == true;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Text(
+        '$src: ch=$ch · ${dup ? "DUPLICATED MONO" : "REAL STEREO"} · corr=$corrStr · identical=$ident%',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: dup ? Colors.deepOrange : Colors.green.shade800,
+        ),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
@@ -56,6 +141,21 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 value: s.stereo,
                 onChanged: (v) => controller.updateSettings(s.copyWith(stereo: v)),
+              ),
+              OutlinedButton.icon(
+                icon: _probing
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.hearing),
+                label: Text(
+                  _probing
+                      ? 'Probing sources (~6 s)...'
+                      : 'Probe stereo sources (incl. CAMCORDER)',
+                ),
+                onPressed: _probing ? null : _runStereoProbe,
               ),
               const Divider(height: 28),
               const Text(
@@ -124,6 +224,39 @@ class SettingsScreen extends StatelessWidget {
                   }
                 },
               ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: s.tinyAsrKernel,
+                decoration: const InputDecoration(
+                  labelText: 'ASR SIMD kernel override (debug)',
+                  helperText: 'Cached per process; restart app after changing.',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'auto', child: Text('auto (default)')),
+                  DropdownMenuItem(value: 'f32', child: Text('f32 (reference fallback)')),
+                  DropdownMenuItem(value: 'scalar', child: Text('scalar')),
+                  DropdownMenuItem(value: 'neon', child: Text('neon')),
+                  DropdownMenuItem(value: 'dot', child: Text('dot (dotprod)')),
+                  DropdownMenuItem(value: 'i8mm', child: Text('i8mm')),
+                ],
+                onChanged: (v) {
+                  if (v != null) {
+                    controller.updateSettings(s.copyWith(tinyAsrKernel: v));
+                  }
+                },
+              ),
+              SwitchListTile(
+                title: const Text('Dump tinyasr float32 input (debug)'),
+                subtitle: const Text(
+                  'Writes exact float32 samples pushed to tinyasr_file_push to '
+                  'tinyasr_pushed_f32.raw. Never included in log export zips.',
+                ),
+                value: s.dumpTinyAsrInput,
+                onChanged: (v) => controller.updateSettings(
+                  s.copyWith(dumpTinyAsrInput: v),
+                ),
+              ),
               const Divider(height: 28),
               const Text(
                 'Speaker Pipeline (Silero VAD + CAM++)',
@@ -172,7 +305,7 @@ class SettingsScreen extends StatelessWidget {
               ),
               SwitchListTile(
                 title: const Text('Include transcript text in log exports'),
-                subtitle: const Text('Audio is never included in log export zips.'),
+                subtitle: const Text('Audio and float32 dumps are never included in log export zips.'),
                 value: s.includeTranscriptInLogs,
                 onChanged: (v) => controller.updateSettings(
                   s.copyWith(includeTranscriptInLogs: v),

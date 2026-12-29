@@ -119,6 +119,23 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "getRecordingDuration" -> result.success(recorder.currentDurationSec)
+                "probeStereoSources" -> {
+                    val durationMs = call.argument<Int>("durationMs") ?: 1500
+                    ioExecutor.execute {
+                        try {
+                            val list = recorder.probeStereoSources(durationMs)
+                            mainHandler.post { result.success(list) }
+                        } catch (t: Throwable) {
+                            mainHandler.post {
+                                result.error(
+                                    "STEREO_PROBE",
+                                    t.message ?: "probeStereoSources failed",
+                                    t.stackTraceToString()
+                                )
+                            }
+                        }
+                    }
+                }
                 "pickAudioFile" -> handlePickAudio(result)
                 "decodeAudioToWav" -> {
                     val uriOrPath = call.argument<String>("uriOrPath")

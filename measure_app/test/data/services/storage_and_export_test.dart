@@ -6,6 +6,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:measure_app/data/services/run_logger.dart';
 import 'package:measure_app/data/services/run_storage.dart';
+import 'package:measure_app/data/services/tinyasr_runner.dart';
 import 'package:measure_app/data/services/wav_reader.dart';
 import 'package:measure_app/domain/models/app_settings.dart';
 import 'package:measure_app/domain/models/run_models.dart';
@@ -95,16 +96,18 @@ void main() {
         runs: [run],
         includeTranscript: true,
         logcatText: 'I/tinyasr_ffi: ok\n',
+        appEventsText: '{"event":"stereo_probe_result","fields":{"source":"CAMCORDER"}}\n',
         readEventsJsonl: (_) => eventsJsonl,
       );
       final fullArchive = ZipDecoder().decodeBytes(fullBytes);
       final fullNames = fullArchive.map((f) => f.name).toSet();
       expect(fullNames, contains('summary.txt'));
       expect(fullNames, contains('logcat.txt'));
+      expect(fullNames, contains('app_events.jsonl'));
       expect(fullNames, contains('runs/20261229_120000_001/result.json'));
       expect(fullNames, contains('runs/20261229_120000_001/diarization.rttm'));
       expect(fullNames, contains('runs/20261229_120000_001/events.jsonl'));
-      expect(fullNames.any((n) => n.endsWith('.wav')), isFalse);
+      expect(fullNames.any((n) => n.endsWith('.wav') || n.endsWith('.raw')), isFalse);
 
       final fullJsonStr = utf8.decode(
         fullArchive.findFile('runs/20261229_120000_001/result.json')!.content as List<int>,
@@ -127,6 +130,35 @@ void main() {
       );
       expect(redactedJsonStr, isNot(contains('secret_meeting_word')));
       expect(redactedEventsStr, isNot(contains('secret_meeting_word')));
+    });
+
+    test('computeChunkStats reports RMS, mean, range, zeros, and non-finite count', () {
+      final samples = Float32List.fromList([0.0, 0.5, -0.5, double.nan]);
+      final stats = computeChunkStats(
+        chunkIndex: 0,
+        samples: samples,
+        totalSamplesPushed: 4,
+      );
+      expect(stats.sampleCount, equals(4));
+      expect(stats.nonFiniteCount, equals(1));
+      expect(stats.minVal, closeTo(-0.5, 1e-6));
+      expect(stats.maxVal, closeTo(0.5, 1e-6));
+      expect(stats.meanVal, closeTo(0.0, 1e-6));
+      expect(stats.zeroFraction, closeTo(0.25, 1e-6));
+    });
+
+    test('duplicated mono rule catches corr=0.9993 identicalFraction=0.936', () {
+      bool isDuplicatedMono(double? corr, double identicalFrac, double diffRms) =>
+          (corr != null && corr > 0.99) || identicalFrac > 0.5 || diffRms <= 1e-5;
+
+      // Exact values reported from device runs 20261229_144528_233 / 20261229_144801_138.
+      expect(isDuplicatedMono(0.9993, 0.936, 0.001), isTrue);
+      // High correlation alone even with identicalFraction < 0.5.
+      expect(isDuplicatedMono(0.995, 0.1, 0.01), isTrue);
+      // High identicalFraction alone.
+      expect(isDuplicatedMono(0.90, 0.51, 0.01), isTrue);
+      // Genuine stereo signal.
+      expect(isDuplicatedMono(0.35, 0.01, 0.05), isFalse);
     });
 
     test('StreamingWavReader downmixes stereo PCM16 to mono mean', () {

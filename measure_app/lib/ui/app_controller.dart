@@ -267,6 +267,16 @@ class AppController extends ChangeNotifier {
     try {
       stopInfo = await _platform.stopRecording();
       logger.log('recording_stopped', fields: stopInfo);
+      final cs = stopInfo['channelStats'];
+      if (cs is Map<Object?, Object?> && cs['duplicatedMono'] == true) {
+        logger.warn('stereo_duplicated_mono', {
+          'actualSource': stopInfo['actualSource'],
+          'correlation': cs['correlation'],
+          'identicalFraction': cs['identicalFraction'],
+          'diffRms': cs['diffRms'],
+          'hint': 'Try CAMCORDER source or run Probe stereo sources in Settings.',
+        });
+      }
     } catch (e, st) {
       logger.error('recording_stop_failed', err: e, stackTrace: st);
       logger.log('run_end', fields: {'status': 'failed', 'stage': 'record_stop'});
@@ -547,6 +557,9 @@ class AppController extends ChangeNotifier {
           inputInfo: inputInfo,
           batteryStartPct: batteryStart,
           thermalStart: thermalStart,
+          dumpFloatOutputPath: runSettings.dumpTinyAsrInput
+              ? _storage!.tinyasrFloatDumpFile(runId).path
+              : null,
         ),
         onProgress: (update) {
           if (update.stage != _lastStageSeen) {
@@ -878,6 +891,37 @@ class AppController extends ChangeNotifier {
       mimeType: 'audio/wav',
       title: 'Share meeting recording (WAV)',
     );
+  }
+
+  Future<void> shareFloatDump(RunResult run) async {
+    if (_storage == null) return;
+    final dumpFile = _storage!.tinyasrFloatDumpFile(run.runId);
+    if (!dumpFile.existsSync()) return;
+    await _platform.shareFile(
+      path: dumpFile.path,
+      mimeType: 'application/octet-stream',
+      title: 'Share tinyasr float32 input dump (.raw)',
+    );
+  }
+
+  bool hasFloatDump(String runId) {
+    return _storage?.tinyasrFloatDumpFile(runId).existsSync() ?? false;
+  }
+
+  Future<List<Map<String, dynamic>>> probeStereoSources({
+    int durationMs = 1500,
+  }) async {
+    final perms = await _platform.requestPermissions();
+    if (perms['recordAudio'] != true) {
+      _appLogger?.warn('stereo_probe_permission_denied', perms);
+      throw StateError('Microphone permission denied.');
+    }
+    _appLogger?.log('stereo_probe_start', fields: {'durationMs': durationMs});
+    final results = await _platform.probeStereoSources(durationMs: durationMs);
+    for (final entry in results) {
+      _appLogger?.log('stereo_probe_result', fields: entry);
+    }
+    return results;
   }
 
   Future<void> shareTranscriptText(String text) async {
