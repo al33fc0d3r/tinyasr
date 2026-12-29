@@ -15,14 +15,19 @@ class ModelPaths {
   final String campplusModelPath;
 }
 
-/// Extracts and gunzips bundled model assets into the app files directory on first run.
+/// Extracts bundled model assets into the app files directory on first run.
+///
+/// Models are decompressed during `scripts/fetch_models.sh` (and re-compressed
+/// by APK ZIP DEFLATE) because Android AAPT2 strips `.gz` extensions and
+/// transparently inflates gzipped assets inside the APK. If gzip bytes are ever
+/// encountered (magic `1F 8B`), this helper still decompresses them cleanly.
 class ModelManager {
   ModelManager(this._modelsDir);
 
   final Directory _modelsDir;
 
-  static const _asrAsset = 'assets/models/ta-te-kn-ml.tzf.gz';
-  static const _vadAsset = 'assets/models/silero_vad.onnx.gz';
+  static const _asrAsset = 'assets/models/ta-te-kn-ml.tzf';
+  static const _vadAsset = 'assets/models/silero_vad.onnx';
   static const _campplusAsset =
       'assets/models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx';
 
@@ -42,15 +47,15 @@ class ModelManager {
 
     if (!asrOut.existsSync() || asrOut.lengthSync() < 1024 * 1024) {
       onStatus?.call('Extracting Malayalam ASR model...');
-      await _extractGzipAsset(_asrAsset, asrOut);
+      await _extractAsset(_asrAsset, asrOut);
     }
     if (!vadOut.existsSync() || vadOut.lengthSync() < 100 * 1024) {
       onStatus?.call('Extracting Silero VAD model...');
-      await _extractGzipAsset(_vadAsset, vadOut);
+      await _extractAsset(_vadAsset, vadOut);
     }
     if (!camOut.existsSync() || camOut.lengthSync() < 1024 * 1024) {
       onStatus?.call('Extracting CAM++ speaker model...');
-      await _copyRawAsset(_campplusAsset, camOut);
+      await _extractAsset(_campplusAsset, camOut);
     }
 
     return ModelPaths(
@@ -60,36 +65,29 @@ class ModelManager {
     );
   }
 
-  Future<void> _extractGzipAsset(String assetKey, File dest) async {
-    final data = await rootBundle.load(assetKey);
-    final compressed = data.buffer.asUint8List(
-      data.offsetInBytes,
-      data.lengthInBytes,
-    );
-    final tmp = File('${dest.path}.part');
-    if (tmp.existsSync()) tmp.deleteSync();
-    final outSink = tmp.openWrite();
-    try {
-      await Stream<List<int>>.value(compressed)
-          .transform(gzip.decoder)
-          .pipe(outSink);
-    } catch (_) {
-      await outSink.close();
-      if (tmp.existsSync()) tmp.deleteSync();
-      rethrow;
-    }
-    if (dest.existsSync()) dest.deleteSync();
-    await tmp.rename(dest.path);
-  }
-
-  Future<void> _copyRawAsset(String assetKey, File dest) async {
+  Future<void> _extractAsset(String assetKey, File dest) async {
     final data = await rootBundle.load(assetKey);
     final bytes = data.buffer.asUint8List(
       data.offsetInBytes,
       data.lengthInBytes,
     );
+    final isGzip = bytes.length >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B;
     final tmp = File('${dest.path}.part');
-    await tmp.writeAsBytes(bytes, flush: true);
+    if (tmp.existsSync()) tmp.deleteSync();
+    if (isGzip) {
+      final outSink = tmp.openWrite();
+      try {
+        await Stream<List<int>>.value(bytes)
+            .transform(gzip.decoder)
+            .pipe(outSink);
+      } catch (_) {
+        await outSink.close();
+        if (tmp.existsSync()) tmp.deleteSync();
+        rethrow;
+      }
+    } else {
+      await tmp.writeAsBytes(bytes, flush: true);
+    }
     if (dest.existsSync()) dest.deleteSync();
     await tmp.rename(dest.path);
   }

@@ -8,9 +8,10 @@ OUT_DIR="${APP_DIR}/assets/models"
 
 mkdir -p "${OUT_DIR}"
 
-echo "Copying tinyasr and Silero VAD models from ${REPO_ROOT}/models..."
-cp -f "${REPO_ROOT}/models/ta-te-kn-ml.tzf.gz" "${OUT_DIR}/ta-te-kn-ml.tzf.gz"
-cp -f "${REPO_ROOT}/models/silero_vad.onnx.gz" "${OUT_DIR}/silero_vad.onnx.gz"
+echo "Extracting tinyasr and Silero VAD models from ${REPO_ROOT}/models..."
+gzip -dc "${REPO_ROOT}/models/ta-te-kn-ml.tzf.gz" > "${OUT_DIR}/ta-te-kn-ml.tzf"
+gzip -dc "${REPO_ROOT}/models/silero_vad.onnx.gz" > "${OUT_DIR}/silero_vad.onnx"
+rm -f "${OUT_DIR}/ta-te-kn-ml.tzf.gz" "${OUT_DIR}/silero_vad.onnx.gz"
 
 CAMPPLUS_NAME="3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
 CAMPPLUS_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/${CAMPPLUS_NAME}"
