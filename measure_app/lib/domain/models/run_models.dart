@@ -75,11 +75,38 @@ class MemorySample {
       );
 }
 
+class ClusterMergeRecord {
+  const ClusterMergeRecord({
+    required this.clusterA,
+    required this.clusterB,
+    required this.similarity,
+  });
+
+  final int clusterA;
+  final int clusterB;
+  final double similarity;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'a': clusterA,
+        'b': clusterB,
+        'similarity': double.parse(similarity.toStringAsFixed(4)),
+      };
+
+  factory ClusterMergeRecord.fromJson(Map<String, dynamic> json) =>
+      ClusterMergeRecord(
+        clusterA: (json['a'] as num?)?.toInt() ?? 0,
+        clusterB: (json['b'] as num?)?.toInt() ?? 0,
+        similarity: (json['similarity'] as num?)?.toDouble() ?? 0.0,
+      );
+}
+
 class ClusteringStats {
   const ClusteringStats({
+    this.method = 'legacy',
     required this.threshold,
     required this.centering,
     required this.maxK,
+    this.exactSpeakers,
     required this.totalUnits,
     required this.bigUnits,
     required this.smallUnits,
@@ -90,11 +117,22 @@ class ClusteringStats {
     required this.capApplied,
     required this.forcedMerges,
     required this.wallSec,
+    this.totalWindows = 0,
+    this.sampledWindows = 0,
+    this.samplingStep = 1,
+    this.chosenP,
+    this.kmax,
+    this.kBeforeMergeGuard,
+    this.kAfterMergeGuard,
+    this.merges = const [],
+    this.extraMemoryKb,
   });
 
+  final String method;
   final double threshold;
   final bool centering;
   final int? maxK;
+  final int? exactSpeakers;
   final int totalUnits;
   final int bigUnits;
   final int smallUnits;
@@ -105,11 +143,22 @@ class ClusteringStats {
   final bool capApplied;
   final int forcedMerges;
   final double wallSec;
+  final int totalWindows;
+  final int sampledWindows;
+  final int samplingStep;
+  final int? chosenP;
+  final int? kmax;
+  final int? kBeforeMergeGuard;
+  final int? kAfterMergeGuard;
+  final List<ClusterMergeRecord> merges;
+  final int? extraMemoryKb;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
+        'method': method,
         'threshold': threshold,
         'centering': centering,
         'maxK': maxK,
+        if (exactSpeakers != null) 'exactSpeakers': exactSpeakers,
         'totalUnits': totalUnits,
         'bigUnits': bigUnits,
         'smallUnits': smallUnits,
@@ -120,13 +169,25 @@ class ClusteringStats {
         'capApplied': capApplied,
         'forcedMerges': forcedMerges,
         'wallSec': double.parse(wallSec.toStringAsFixed(4)),
+        if (totalWindows > 0) 'totalWindows': totalWindows,
+        if (sampledWindows > 0) 'sampledWindows': sampledWindows,
+        if (totalWindows > 0) 'samplingStep': samplingStep,
+        if (chosenP != null) 'chosenP': chosenP,
+        if (kmax != null) 'kmax': kmax,
+        if (kBeforeMergeGuard != null) 'kBeforeMergeGuard': kBeforeMergeGuard,
+        if (kAfterMergeGuard != null) 'kAfterMergeGuard': kAfterMergeGuard,
+        if (merges.isNotEmpty)
+          'merges': merges.map((m) => m.toJson()).toList(),
+        if (extraMemoryKb != null) 'extraMemoryKb': extraMemoryKb,
       };
 
   factory ClusteringStats.fromJson(Map<String, dynamic> json) =>
       ClusteringStats(
-        threshold: (json['threshold'] as num).toDouble(),
+        method: json['method'] as String? ?? 'legacy',
+        threshold: (json['threshold'] as num?)?.toDouble() ?? 0.35,
         centering: json['centering'] as bool? ?? false,
         maxK: (json['maxK'] as num?)?.toInt(),
+        exactSpeakers: (json['exactSpeakers'] as num?)?.toInt(),
         totalUnits: (json['totalUnits'] as num?)?.toInt() ?? 0,
         bigUnits: (json['bigUnits'] as num?)?.toInt() ?? 0,
         smallUnits: (json['smallUnits'] as num?)?.toInt() ?? 0,
@@ -140,6 +201,17 @@ class ClusteringStats {
         capApplied: json['capApplied'] as bool? ?? false,
         forcedMerges: (json['forcedMerges'] as num?)?.toInt() ?? 0,
         wallSec: (json['wallSec'] as num?)?.toDouble() ?? 0.0,
+        totalWindows: (json['totalWindows'] as num?)?.toInt() ?? 0,
+        sampledWindows: (json['sampledWindows'] as num?)?.toInt() ?? 0,
+        samplingStep: (json['samplingStep'] as num?)?.toInt() ?? 1,
+        chosenP: (json['chosenP'] as num?)?.toInt(),
+        kmax: (json['kmax'] as num?)?.toInt(),
+        kBeforeMergeGuard: (json['kBeforeMergeGuard'] as num?)?.toInt(),
+        kAfterMergeGuard: (json['kAfterMergeGuard'] as num?)?.toInt(),
+        merges: (json['merges'] as List<dynamic>? ?? const [])
+            .map((e) => ClusterMergeRecord.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        extraMemoryKb: (json['extraMemoryKb'] as num?)?.toInt(),
       );
 }
 
@@ -268,6 +340,7 @@ class AsrFallbackSummary {
     required this.segmentsKeptEn,
     required this.segmentsFallbackRan,
     required this.extraAsrWallSec,
+    this.enModelLoaded = false,
     this.segments = const [],
   });
 
@@ -279,6 +352,7 @@ class AsrFallbackSummary {
   final int segmentsKeptEn;
   final int segmentsFallbackRan;
   final double extraAsrWallSec;
+  final bool enModelLoaded;
   final List<AsrSegmentLog> segments;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -290,6 +364,7 @@ class AsrFallbackSummary {
         'segmentsKeptEn': segmentsKeptEn,
         'segmentsFallbackRan': segmentsFallbackRan,
         'extraAsrWallSec': double.parse(extraAsrWallSec.toStringAsFixed(4)),
+        'enModelLoaded': enModelLoaded,
         'segments': segments.map((s) => s.toJson()).toList(),
       };
 
@@ -304,6 +379,7 @@ class AsrFallbackSummary {
         segmentsFallbackRan:
             (json['segmentsFallbackRan'] as num?)?.toInt() ?? 0,
         extraAsrWallSec: (json['extraAsrWallSec'] as num?)?.toDouble() ?? 0.0,
+        enModelLoaded: json['enModelLoaded'] as bool? ?? false,
         segments: (json['segments'] as List<dynamic>? ?? const [])
             .map((e) => AsrSegmentLog.fromJson(e as Map<String, dynamic>))
             .toList(),
@@ -329,6 +405,8 @@ class RunResult {
     required this.totalWallSec,
     required this.totalRtf,
     required this.peakVmHwmKb,
+    this.maxVmRssKb,
+    this.hwmResetOk,
     required this.memoryTimeline,
     this.modelMemory = const [],
     this.batteryStartPct,
@@ -367,6 +445,8 @@ class RunResult {
   final double totalWallSec;
   final double totalRtf;
   final int? peakVmHwmKb;
+  final int? maxVmRssKb;
+  final bool? hwmResetOk;
   final List<MemorySample> memoryTimeline;
   final List<ModelMemoryEntry> modelMemory;
   final int? batteryStartPct;
@@ -422,6 +502,8 @@ class RunResult {
         totalWallSec: totalWallSec,
         totalRtf: totalRtf,
         peakVmHwmKb: peakVmHwmKb,
+        maxVmRssKb: maxVmRssKb,
+        hwmResetOk: hwmResetOk,
         memoryTimeline: memoryTimeline,
         modelMemory: modelMemory,
         batteryStartPct: batteryStartPct,
@@ -465,6 +547,8 @@ class RunResult {
         },
         'memory': <String, dynamic>{
           'peakVmHwmKb': peakVmHwmKb,
+          if (maxVmRssKb != null) 'maxVmRssKb': maxVmRssKb,
+          if (hwmResetOk != null) 'hwmResetOk': hwmResetOk,
           if (modelMemory.isNotEmpty)
             'models': modelMemory.map((e) => e.toJson()).toList(),
           'timeline': memoryTimeline.map((e) => e.toJson()).toList(),
@@ -532,6 +616,8 @@ class RunResult {
       totalWallSec: (timingsMap['totalWallSec'] as num?)?.toDouble() ?? 0.0,
       totalRtf: (timingsMap['totalRtf'] as num?)?.toDouble() ?? 0.0,
       peakVmHwmKb: (memMap['peakVmHwmKb'] as num?)?.toInt(),
+      maxVmRssKb: (memMap['maxVmRssKb'] as num?)?.toInt(),
+      hwmResetOk: memMap['hwmResetOk'] as bool?,
       modelMemory: (memMap['models'] as List<dynamic>? ?? const [])
           .map((e) => ModelMemoryEntry.fromJson(e as Map<String, dynamic>))
           .toList(),
@@ -571,20 +657,25 @@ class RunResult {
     final peakMb = peakVmHwmKb == null
         ? 'n/a'
         : '${(peakVmHwmKb! / 1024.0).toStringAsFixed(1)}MB';
+    final maxRssMb = maxVmRssKb == null
+        ? 'n/a'
+        : '${(maxVmRssKb! / 1024.0).toStringAsFixed(1)}MB';
     final micSrc = inputInfo['actualSource'] ?? inputInfo['requestedSource'] ?? '-';
     final fbPart = asrSummary == null
         ? 'fb=${settings.englishFallback}'
-        : 'fb=${asrSummary!.setting} segs=${asrSummary!.segmentCount} '
+        : 'fb=${asrSummary!.setting} enLoad=${asrSummary!.enModelLoaded} segs=${asrSummary!.segmentCount} '
             'ml=${asrSummary!.segmentsKeptMl} en=${asrSummary!.segmentsKeptEn} '
             'fbRan=${asrSummary!.segmentsFallbackRan} fbSec=${asrSummary!.extraAsrWallSec.toStringAsFixed(2)}s';
+    final clPart = clusteringStats == null
+        ? 'cl=${settings.clusteringMethod}'
+        : 'cl=${clusteringStats!.method}(p=${clusteringStats!.chosenP ?? "-"},k=${clusteringStats!.kBeforeMergeGuard ?? "-"}->${clusteringStats!.clustersFinal})';
     final parentPart = parentRunId == null ? '' : ' | parent=$parentRunId';
     return '$createdAtIso | run=$runId$parentPart | ver=$appVersion | src=$sourceType mic=$micSrc | '
         'dur=${audioDurationSec.toStringAsFixed(1)}s | '
         'beam=${settings.asrBeam} thr=${settings.asrThreads} vad=${settings.vadThreshold.toStringAsFixed(2)} '
-        't=${settings.clusterThreshold.toStringAsFixed(2)} center=${settings.centering} '
-        'maxK=${settings.maxK ?? "-"} asr=${settings.runAsr} spk=${settings.runSpeakers} | '
+        '$clPart exact=${settings.exactSpeakers ?? "auto"} asr=${settings.runAsr} spk=${settings.runSpeakers} | '
         '$fbPart | words=$wordCount | '
         'wall=${totalWallSec.toStringAsFixed(2)}s | rtf=${totalRtf.toStringAsFixed(3)} | '
-        'peak=$peakMb | speakers=${speakers.length} | status=${status.name}';
+        'hwm=$peakMb maxRss=$maxRssMb reset=$hwmResetOk | speakers=${speakers.length} | status=${status.name}';
   }
 }

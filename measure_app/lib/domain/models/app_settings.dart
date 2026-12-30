@@ -9,6 +9,8 @@ class AppSettings {
     this.asrBeam = 1, // Fixed default 1 due to tinyasr beam=4 drop bug.
     this.asrThreads = 0, // 0 = auto (big core count from tinyasr_android_pin_big_cores)
     this.vadThreshold = 0.5,
+    this.clusteringMethod = 'spectral', // spectral | legacy
+    this.exactSpeakers, // null = Auto, 1..16 = exact N (spectral mode)
     this.clusterThreshold = 0.35,
     this.centering = false,
     this.runAsr = true,
@@ -28,6 +30,10 @@ class AppSettings {
   final int asrBeam;
   final int asrThreads;
   final double vadThreshold;
+  /// Clustering backend: `'spectral'` (default, NME-SC on VAD windows) or `'legacy'` (threshold).
+  final String clusteringMethod;
+  /// Spectral speaker count: `null` = Auto (NME-SC + merge guard), or exact `N >= 1`.
+  final int? exactSpeakers;
   final double clusterThreshold;
   final bool centering;
   final bool runAsr;
@@ -60,6 +66,9 @@ class AppSettings {
     int? asrBeam,
     int? asrThreads,
     double? vadThreshold,
+    String? clusteringMethod,
+    int? exactSpeakers,
+    bool clearExactSpeakers = false,
     double? clusterThreshold,
     bool? centering,
     bool? runAsr,
@@ -79,6 +88,9 @@ class AppSettings {
       asrBeam: asrBeam ?? this.asrBeam,
       asrThreads: asrThreads ?? this.asrThreads,
       vadThreshold: vadThreshold ?? this.vadThreshold,
+      clusteringMethod: clusteringMethod ?? this.clusteringMethod,
+      exactSpeakers:
+          clearExactSpeakers ? null : (exactSpeakers ?? this.exactSpeakers),
       clusterThreshold: clusterThreshold ?? this.clusterThreshold,
       centering: centering ?? this.centering,
       runAsr: runAsr ?? this.runAsr,
@@ -101,6 +113,8 @@ class AppSettings {
         'asrBeam': asrBeam,
         'asrThreads': asrThreads,
         'vadThreshold': vadThreshold,
+        'clusteringMethod': clusteringMethod,
+        'exactSpeakers': exactSpeakers,
         'clusterThreshold': clusterThreshold,
         'centering': centering,
         'runAsr': runAsr,
@@ -118,12 +132,16 @@ class AppSettings {
     final fb = json['englishFallback'] as String? ?? 'auto';
     final normalizedFb =
         (fb == 'off' || fb == 'always_both' || fb == 'auto') ? fb : 'auto';
+    final cm = json['clusteringMethod'] as String? ?? 'spectral';
+    final normalizedCm = (cm == 'legacy' || cm == 'spectral') ? cm : 'spectral';
     return AppSettings(
       audioSource: json['audioSource'] as String? ?? 'AUTO',
       stereo: json['stereo'] as bool? ?? true,
       asrBeam: (json['asrBeam'] as num?)?.toInt() ?? 1,
       asrThreads: (json['asrThreads'] as num?)?.toInt() ?? 0,
       vadThreshold: (json['vadThreshold'] as num?)?.toDouble() ?? 0.5,
+      clusteringMethod: normalizedCm,
+      exactSpeakers: (json['exactSpeakers'] as num?)?.toInt(),
       clusterThreshold: (json['clusterThreshold'] as num?)?.toDouble() ?? 0.35,
       centering: json['centering'] as bool? ?? false,
       runAsr: json['runAsr'] as bool? ?? true,
