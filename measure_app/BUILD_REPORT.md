@@ -364,13 +364,15 @@ Version bumped from `0.3.0+3` to **`0.4.0+4`** in `pubspec.yaml` and `lib/ui/app
   - Existing clustering, pipeline logic, and ASR segmentation suites (`36/36`): all green.
 
 ### 2000-Window Clustering Wall Time & Memory (Pure-Dart Eigensolver)
-| Case (x86_64 VM, `flutter test` JIT) | Sampled | Chosen `p` | `k` | Wall Time | Extra `VmRSS` |
+| Case | Sampled | Chosen `p` | `k` | Wall Time | Extra `VmRSS` |
 |---|---:|---:|---:|---:|---:|
-| `6000` windows, 5 speakers (early prune at `p = 20`) | `2000` | `20` | `5` | **`1.716 s`** | **`49,084 KB` (`47.9 MiB`)** |
-| `2000` windows, 5 speakers heavy noise `std = 0.14` (early prune at `p = 20`) | `2000` | `20` | `5` | **`1.721 s`** | reused heap (`0 KB` delta) |
-| Standalone AOT benchmark, **worst-case all 12 `p` values (no pruning)** | `2000` | `20` | `5` | **`7.987 s`** (`eig12 = 6.34 s`, `aff = 0.84 s`, `sort = 0.23 s`, `build12 = 0.58 s`) | ~`25 MiB` working buffers (`aff` `16 MB`, `seen` `4 MB`, `topNbrs` `4.8 MB`) |
+| CI `ubuntu-latest` (run `52709443599`), `6000` windows, 5 speakers (`p = 20` prune) | `2000` | `20` | `5` | **`0.837 s`** | **`45,520 KB` (`44.5 MiB`)** |
+| CI `ubuntu-latest` (run `52709443599`), `2000` windows, 5 speakers heavy noise (`p = 20` prune) | `2000` | `20` | `5` | **`0.710 s`** | reused heap (`0 KB` delta) |
+| Local x86_64 VM (`flutter test` JIT), `6000` windows, 5 speakers (`p = 20` prune) | `2000` | `20` | `5` | `1.716 s` | `49,084 KB` (`47.9 MiB`) |
+| Local x86_64 VM (`flutter test` JIT), `2000` windows, heavy noise `std = 0.14` (`p = 20` prune) | `2000` | `20` | `5` | `1.721 s` | reused heap (`0 KB` delta) |
+| Local x86_64 VM standalone AOT, **worst-case all 12 `p` values (no pruning)** | `2000` | `20` | `5` | **`7.987 s`** (`eig12 = 6.34 s`, `aff = 0.84 s`, `sort = 0.23 s`, `build12 = 0.58 s`) | ~`25 MiB` working buffers (`aff` `16 MB`, `seen` `4 MB`, `topNbrs` `4.8 MB`) |
 
-*(CI runner wall time & memory from GitHub Actions `build.log` match closely; see `measure-app-arm64-release` artifact.)*
+- CI run [`52709443599`](https://github.com/al33fc0d3r/tinyasr/actions/runs/52709443599) (`999324b`): green in `6m53s`, `flutter analyze`: `No issues found! (ran in 10.3s)`, `flutter test`: `52/52 passed`, artifact `measure-app-arm64-release` (`120,944,294` B zipped; `144M` / `150.0 MB` APK).
 
 > [!IMPORTANT]
 > **Performance caveat & alternative if > 5 s on device:** On cleanly separated meetings, exact lower-bound pruning (`p >= bestR`) finishes `2000` windows in `~1.7 s` on x86_64. However, in the **worst case** (weakly separated/noisy meeting where all 12 `p` values run without pruning), the pure-Dart Block Lanczos solver took **`~8.0 s` on x86_64** and will likely exceed **`5 s` on mobile ARM64 cores**. If real-device `clustering.wallSec` exceeds `5 s`, move `_smallestEigenpairs` (and affinity/sparse Laplacian construction) into the existing `measure_app/native/tinyasr_ffi` Rust crate (zero extra dependencies needed — plain `f64` CSR Lanczos + Jacobi in compiled ARM64 NEON Rust is typically `5–10×` faster than Dart).
