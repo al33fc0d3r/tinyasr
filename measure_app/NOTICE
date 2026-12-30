@@ -4,7 +4,7 @@ This application (`measure_app`) is distributed under GPL-3.0-or-later as part
 of the tinyasr repository (see `../LICENSE`). It incorporates or bundles the
 following open-source software and machine-learning models:
 
-## tinyasr and ASR model (`ta-te-kn-ml.tzf.gz`)
+## tinyasr and ASR models (`ta-te-kn-ml.tzf.gz`, `en-ru-uk.tzf.gz`)
 - Source: https://github.com/dkaraush/tinyasr
 - Copyright: tinyasr contributors
 - License: GNU General Public License v3.0 or later (`GPL-3.0-or-later`)

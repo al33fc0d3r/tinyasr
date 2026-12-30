@@ -1,7 +1,7 @@
 name: measure_app
 description: "On-device ASR (tinyasr) and speaker diarization (sherpa_onnx CAM++) measurement tool."
 publish_to: 'none'
-version: 0.2.0+2
+version: 0.3.0+3
 
 environment:
   sdk: ^3.14.0
@@ -26,6 +26,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/models/ta-te-kn-ml.tzf
+    - assets/models/en-ru-uk.tzf
     - assets/models/silero_vad.onnx
     - assets/models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
     - NOTICE
