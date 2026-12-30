@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:measure_app/data/services/run_logger.dart';
 import 'package:measure_app/data/services/tinyasr_runner.dart';
+import 'package:measure_app/domain/asr/asr_segmentation.dart';
 import 'package:path/path.dart' as p;
 
 /// Builds a stereo PCM16 WAV from a mono PCM16 WAV by duplicating each frame
@@ -63,14 +64,25 @@ void main() {
       p.normalize('native/tinyasr_ffi/target/release/libtinyasr_ffi.so');
   final asrModelPath = Platform.environment['TINYASR_TEST_MODEL'] ??
       p.normalize('test_models/en-es-it-pt.tzf');
+  final mlModelPath = Platform.environment['TINYASR_TEST_ML_MODEL'] ??
+      p.normalize('assets/models/ta-te-kn-ml.tzf');
+  final enModelPath = Platform.environment['TINYASR_TEST_EN_MODEL'] ??
+      p.normalize('assets/models/en-ru-uk.tzf');
   final vadModelPath = Platform.environment['TINYASR_TEST_VAD'] ??
       p.normalize('assets/models/silero_vad.onnx');
   final wavPath = p.normalize('test/fixtures/jfk.wav');
+  final enMlWavPath = p.normalize('test/fixtures/en_ml_sample.wav');
 
   final ready = File(libPath).existsSync() &&
       File(asrModelPath).existsSync() &&
       File(vadModelPath).existsSync() &&
       File(wavPath).existsSync();
+
+  final dualReady = File(libPath).existsSync() &&
+      File(mlModelPath).existsSync() &&
+      File(enModelPath).existsSync() &&
+      File(vadModelPath).existsSync() &&
+      File(enMlWavPath).existsSync();
 
   test(
     'transcribeWavWithTinyAsr transcribes mono and stereo WAV with beam=1 and threads=4, dumps exact float32 buffer, and logs first tinyasr_file_next verbatim',
@@ -144,5 +156,54 @@ void main() {
     skip: ready
         ? false
         : 'Set TINYASR_TEST_LIB, TINYASR_TEST_MODEL, TINYASR_TEST_VAD (or build host libtinyasr_ffi.so).',
+  );
+
+  test(
+    'transcribeSegmentsWithTinyAsr produces words in both English and Malayalam halves of en_ml_sample.wav',
+    () {
+      final tmpDir = Directory.systemTemp.createTempSync('tinyasr_en_ml_test_');
+      try {
+        final logger = RunLogger(File(p.join(tmpDir.path, 'dual.jsonl')));
+        final segments = buildAsrSegments(
+          const [
+            VadSegmentRange(startSample: 0, lengthSamples: 11 * 16000),
+            VadSegmentRange(startSample: 12 * 16000, lengthSamples: 8 * 16000),
+          ],
+          audioDurationSec: 20.0,
+        );
+        final res = transcribeSegmentsWithTinyAsr(
+          libraryPath: libPath,
+          mlAsrModelPath: mlModelPath,
+          enAsrModelPath: enModelPath,
+          vadModelPath: vadModelPath,
+          wavPath: enMlWavPath,
+          segments: segments,
+          fallbackMode: 'always_both',
+          beam: 1,
+          requestedThreads: 2,
+          pinBigCores: false,
+          logger: logger,
+        );
+
+        final firstHalf = res.words.where((w) => w.start < 11.5).toList();
+        final secondHalf = res.words.where((w) => w.start >= 11.5).toList();
+        expect(firstHalf.length, greaterThanOrEqualTo(10));
+        expect(secondHalf.length, greaterThanOrEqualTo(3));
+
+        final summary = res.asrSummary!;
+        expect(summary.segmentCount, equals(2));
+        expect(summary.segmentsFallbackRan, equals(2));
+        expect(summary.segments[0].enWords, greaterThanOrEqualTo(15));
+        expect(summary.segments[1].choice, equals('ml'));
+        expect(summary.segments[1].mlWords, greaterThanOrEqualTo(3));
+        expect(summary.segments[1].enWords, equals(0));
+        expect(res.modelMemory.length, equals(2));
+      } finally {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      }
+    },
+    skip: dualReady
+        ? false
+        : 'Set TINYASR_TEST_LIB, TINYASR_TEST_ML_MODEL, TINYASR_TEST_EN_MODEL, TINYASR_TEST_VAD.',
   );
 }

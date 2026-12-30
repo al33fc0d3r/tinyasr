@@ -24,19 +24,41 @@ Application ID: `dev.measure.app` (installs alongside other Flutter apps).
 4. **First smoke test (single voice, 30 s):**
    - Launch **ASR Measure**. Wait for the brief first-run model extraction
      banner to clear.
-   - Keep default settings (`Source: AUTO`, `Stereo: on`, `beam = 1`,
-     `threads = auto`, `VAD = 0.50`, `t = 0.35`, `Centring: off`).
+   - Keep default settings (`Source: AUTO`, `Stereo: on`, `English fallback: auto`,
+     `beam = 1`, `threads = auto`, `VAD = 0.50`, `t = 0.35`, `Centring: off`).
+   - You can switch the recording source directly from the **Home** screen
+     (`UNPROCESSED`, `VOICE_RECOGNITION`, `MIC`, `VOICE_COMMUNICATION`,
+     `CAMCORDER`) to compare built-in device processing in noisy rooms. The
+     actual source used is shown on each run in **Past Runs**.
    - Tap **Record Meeting** (grant Microphone & Notifications permissions),
      speak continuously for ~30 seconds in a single voice (Malayalam, English,
      or mixed), then tap **Stop & Process**.
    - Processing runs automatically off the UI thread. When it finishes, the
-     **Transcript** tab opens automatically.
-   - **Expected result:** **1 speaker** (`Speaker 1`), accurate transcript, and
-     tap-to-play turns matching the recording.
-   - Open the **Measurements & Logs** tab to confirm `Stereo check (first 10s)`
-     (whether both channels are distinct or duplicated), stage timings, peak
-     `VmHWM`, and thermal/battery deltas.
-5. **Export logs to send to the reviewer:**
+     **Transcript** tab opens automatically showing the run's date/time and
+     duration.
+   - **Expected result:** **1 speaker** (`Speaker 1`), accurate transcript with
+     per-turn **`ML`**, **`EN`**, or **`ML+EN`** model tags, and tap-to-play
+     turns matching the recording.
+   - Open the **Measurements & Logs** tab to inspect `Stereo check (first 10s)`,
+     **ASR English Fallback** segment decisions, **Model Memory Breakdown**
+     (before/after/free RSS deltas for each model), stage timings, peak `VmHWM`,
+     and thermal/battery deltas.
+5. **Comparing ASR modes on the same recording ("Re-run ASR"):**
+   - Open any past run and go to **Measurements & Logs** → **Re-run ASR**.
+   - Change **Settings → English fallback** between:
+     - **`auto` (default):** reuses Silero VAD segments (merged `< 0.5 s` gaps,
+       split `> 20 s` at largest internal gap, padded `±0.2 s`). Runs `ml`
+       (`ta-te-kn-ml`) on every segment; if a segment is `≥ 1.5 s` and `ml`
+       outputs `< 0.7` words/s (adjustable in **Advanced ASR & debug settings**),
+       also runs `en` (`en-ru-uk`) and keeps `en` if it yields `≥ 1.5×` as many
+       words (also adjustable).
+     - **`off`:** original single continuous `ml` pass over the whole file.
+     - **`always_both`:** runs both `ml` and `en` on every segment using the
+       same selection rule, to measure the full extra ASR cost.
+   - **Re-run ASR** reuses the cached VAD segments and speaker diarization
+     clusters and saves a new run linked to the original (`Re-run of: <runId>`),
+     without duplicating the WAV file on disk.
+6. **Export logs to send to the reviewer:**
    - On either the **Home** screen (archive icon in the top bar) or inside a
      run's **Measurements & Logs** tab, tap **Export logs zip**.
    - Keep **Include transcript text** enabled (or toggle it off to redact words).
@@ -64,6 +86,7 @@ Application ID: `dev.measure.app` (installs alongside other Flutter apps).
   - Extra helpers exported: `tinyasr_ffi_init_logging` (panic hook + signal
     logger to logcat tag `tinyasr_ffi`), `tinyasr_android_pin_big_cores`
     (`cpu_capacity` with `cpuinfo_max_freq` fallback + `sched_setaffinity`),
+    `tinyasr_ffi_kernel_info`, `tinyasr_ffi_set_kernel_override`,
     `tinyasr_ffi_ping`, `tinyasr_ffi_log_info`.
   - `scripts/build_native.sh` runs `cargo ndk -t arm64-v8a --platform 24` and
     verifies every required `tinyasr_*` symbol with `llvm-nm -D`.
@@ -78,7 +101,7 @@ Application ID: `dev.measure.app` (installs alongside other Flutter apps).
 From `measure_app/`:
 
 ```bash
-# 1. Extract ../models/{ta-te-kn-ml.tzf.gz,silero_vad.onnx.gz} -> assets/models/*.{tzf,onnx} and download + SHA-256 verify CAM++ zh-en
+# 1. Extract ../models/{ta-te-kn-ml.tzf.gz,en-ru-uk.tzf.gz,silero_vad.onnx.gz} -> assets/models/*.{tzf,onnx} and download + SHA-256 verify CAM++ zh-en
 ./scripts/fetch_models.sh
 
 # 2. Cross-compile libtinyasr_ffi.so for arm64-v8a and verify exported symbols
@@ -111,10 +134,12 @@ dart run tool/ffigen.dart
 | `wallSec` | Real wall-clock duration of a stage (`decode`, `vad`, `embeddings`, `clustering`, `asr`) run sequentially. |
 | `rtf` | Realtime factor (`stage wallSec ÷ audio duration`). `< 1.0` means faster than real time. |
 | `peakVmHwmKb` / `Peak VmHWM` | Peak resident memory of the process from Linux `/proc/self/status` (`VmHWM`). Target: `< 300 MB` for 2-hour meetings. |
+| `memory.models` | Per-model RSS before load, RSS after load, `deltaRssKb`, `hwmAfterKb`, `loadWallSec`, and `rssAfterFreeKb` for `sherpa_vad`, `campplus`, `tinyasr_ml`, and `tinyasr_en`. |
 | `VmRSS` timeline | Resident set size sampled every 2 s during processing (`memory_sample` events). |
+| `asr` (`asr_segment`) | Per-segment start/end/duration, `ml`/`en` word counts and wall time, chosen model, reason (`ml_ok`, `en_better`, `en_not_better`, `too_short`), and summary counts/extra wall time. |
 | `batteryStartPct` / `batteryEndPct` | Battery % from `BatteryManager` before and after the run/stage. |
 | `thermalStatus` | `PowerManager.getCurrentThermalStatus()` (`NONE`, `LIGHT`, `MODERATE`, `SEVERE`, `CRITICAL`, `EMERGENCY`, `SHUTDOWN`). |
-| `channelStats` | Pearson correlation, L/R/diff RMS, and exact identical-sample fraction over the first 10 s of stereo recording; tells whether both mics are truly distinct. |
+| `channelStats` | Pearson correlation, L/R/diff RMS, and exact identical-sample fraction over the first 10 s of stereo recording; flags `duplicatedMono` when `corr > 0.99`, `identicalFraction > 0.5`, or `diffRms <= 1e-5`. |
 | `counts` | Counts of Silero VAD segments, embedding windows (1.5 s / 0.75 s hop), units (split where adjacent cosine sim `< 0.5`), clusters before/after 8 s clean-up, forced `maxK` merges, and ASR words. |
 | `events.jsonl` | Per-run append-only JSONL log flushed after every line (`ts_ms`, `mono_ms`, `level`, `event`, `fields`). Runs without `run_end` are marked `interrupted` at next startup. |
 

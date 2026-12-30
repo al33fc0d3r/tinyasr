@@ -106,6 +106,8 @@ jobs:
             echo "=== Flutter test (unit + tinyasr FFI integration) ==="
             TINYASR_TEST_LIB="$(pwd)/native/tinyasr_ffi/target/release/libtinyasr_ffi.so" \
             TINYASR_TEST_MODEL="/tmp/en-es-it-pt.tzf" \
+            TINYASR_TEST_ML_MODEL="$(pwd)/assets/models/ta-te-kn-ml.tzf" \
+            TINYASR_TEST_EN_MODEL="$(pwd)/assets/models/en-ru-uk.tzf" \
             TINYASR_TEST_VAD="$(pwd)/assets/models/silero_vad.onnx" \
             flutter test -r expanded
             rm -f /tmp/en-es-it-pt.tzf

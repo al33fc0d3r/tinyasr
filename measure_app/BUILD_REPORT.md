@@ -206,3 +206,87 @@ Extracted `lib/data/services/tinyasr_runner.dart` (`transcribeWavWithTinyAsr`) s
   - Added `probeStereoSources(durationMs = 1500)` testing `UNPROCESSED`, `VOICE_RECOGNITION`, `CAMCORDER`, and `MIC` in stereo, logging `stereo_probe_result` into `app_events.jsonl` (now included in the exported logs ZIP) and showing a summary dialog via **Probe stereo sources (incl. CAMCORDER)** in Settings.
 - Updated `flutter test` suite: **21/21 passed**, `flutter analyze`: **0 issues**.
 
+---
+
+## 10. Follow-up: Per-Segment ASR with English Fallback (`0.3.0+3`)
+
+Version bumped from `0.2.0+2` to **`0.3.0+3`** in `pubspec.yaml` and `lib/ui/app_controller.dart` (`kAppVersion`).
+
+### What Changed
+1. **Bundled English model (`en-ru-uk.tzf.gz`, `TZF3`):**
+   - `scripts/fetch_models.sh` extracts `../models/en-ru-uk.tzf.gz` → `assets/models/en-ru-uk.tzf` (removing any stale `.gz` copy).
+   - Added `assets/models/en-ru-uk.tzf` to `pubspec.yaml`, updated `NOTICE`, and extended `ModelManager` (`ModelPaths.enAsrModelPath`) with `rootBundle.evict(assetKey)` after each extraction so raw asset buffers are not retained in memory.
+2. **Per-segment ASR & English fallback (`lib/domain/asr/asr_segmentation.dart`, `lib/data/services/tinyasr_runner.dart`, `lib/data/services/pipeline_runner.dart`):**
+   - Reuses Silero VAD segments from Stage 1 (`vad_segments.json` cached per run; runs VAD once in Stage 4 only when speakers were skipped/cached without `vad_segments.json`).
+   - Merges gaps `< 0.5 s`, splits segments `> 20.0 s` at their largest internal gap (or at `start + 20.0 s` when no internal gap exists), and pads each segment by `±0.2 s` clamped to `[0, audioDurationSec]`.
+   - Loads `ta-te-kn-ml.tzf` (`ml`) and, when `englishFallback != 'off'`, loads `en-ru-uk.tzf` (`en`) once at the start of Stage 4; frees both in `finally` at the end of Stage 4.
+   - Runs a fresh `tinyasr_file` per segment with `ml` (default `beam = 1`), pushes, finishes, drains until `NULL`, frees `tinyasr_file`. Under `auto` (default), runs `en` on the same native float32 buffer if `duration >= 1.5 s` and `mlWords / duration < 0.7`. Keeps `en` if `enWords > 0 && enWords >= 1.5 * mlWords`; otherwise keeps `ml`.
+   - Shifts word timestamps by `paddedStart`, tags each `AsrWord` with `lang` (`'ml'` or `'en'`), and partitions overlapping padding zones at the gap midpoint `0.5 * (prev.coreEnd + seg.coreStart)` so boundary words are neither duplicated nor dropped.
+   - Added `AppSettings`: `englishFallback` (`'auto'`, `'off'`, `'always_both'`, default `'auto'`), `fallbackMinWordsPerSec` (default `0.7`), `fallbackMinWordRatio` (default `1.5`), exposed in Settings (**English fallback** dropdown + **Advanced ASR & debug settings** `ExpansionTile`).
+   - Logs `asr_segment` JSONL events per segment (`start`, `end`, `duration`, `mlWords`, `mlWallSec`, `enRan`, `enWords`, `enWallSec`, `choice`, `reason` in `{ml_ok, en_better, en_not_better, too_short}`, `wordsKept`), saves `AsrFallbackSummary` under `result.json -> asr`, and appends fallback stats to `summary.txt`.
+3. **UI tags, Re-run ASR, and small fixes:**
+   - **Per-turn badges:** `buildTranscriptTurns` computes `modelTag` (`'ML'`, `'EN'`, or `'ML+EN'`); `ResultsScreen` displays compact chips in both Conversation and By-speaker views.
+   - **Re-run ASR:** `AppController.rerunAsr` re-transcribes the stored WAV of a past run using current ASR settings, reuses cached `vad_segments.json` + speaker clusters/embeddings (`units_meta.json`, `units_embeddings.bin`), links via `parentRunId` / `audioRunId` (without duplicating WAV files on disk), and saves as a new run. Exposed on `ResultsScreen` (**Measurements & Logs → Re-run ASR**).
+   - **Results header bug fixed:** `ResultsScreen` AppBar now displays formatted local run date/time and duration (`YYYY-MM-DD HH:MM · MM:SS`) instead of `"Recording · 00:24"`, and hides the stop-playback icon button when `activePlayId == null`.
+   - **Recording source comparison:** Added `VOICE_COMMUNICATION` to `WavRecorder.kt` (`start` and `probeStereoSources`), `SettingsScreen`, and `AppSettings`. Added quick `ChoiceChip` source picker (`UNPROCESSED`, `VOICE_REC`, `MIC`, `VOICE_COMM`, `CAMCORDER`) directly on `HomeScreen`'s record card, and displayed the actual mic source (plus `Re-run` and `fb:` summary tags) on each past run tile. No noise-suppression processing was added.
+   - **Per-model memory telemetry:** Logs `model_memory` (before/after/`ΔRSS`/`HWM`/`loadWallSec`) and `model_freed` (`rssAfterFreeKb`) for `sherpa_vad`, `campplus`, `tinyasr_ml`, and `tinyasr_en`, persisted in `result.json -> memory.models` and shown in `ResultsScreen`. Every stage frees its native handles (`vad`, `extractor`, `stream`, `tinyasr_file`, `mlModels`, `enModels`) immediately in `finally`.
+
+### Errors Hit and Fixes
+1. **`missing_required_argument` on `ClusteringOutput` (`lib/data/services/pipeline_runner.dart:282`)**
+   - Exact error: `error • The named parameter 'unitSpeakers' is required, but there's no corresponding argument.`
+   - Fix: Passed `unitSpeakers: const {}` when constructing `ClusteringOutput` from cached speaker segments/info/stats.
+2. **`use_null_aware_elements` lint (`lib/ui/app_controller.dart:685`)**
+   - Exact output: `info • Use the null-aware marker '?' rather than a null check via an 'if'.`
+   - Fix: Changed `if (parentRunId != null) 'parentRunId': parentRunId,` to `'parentRunId': ?parentRunId,`.
+3. **Inline Python quoting syntax error during fixture scan**
+   - Exact error: `SyntaxError: '{' was never closed` in `python3 -c` f-string.
+   - Fix: Re-ran using a single-quoted heredoc (`python3 - <<'EOF'`).
+
+### Skills Used in This Follow-up
+- `dart-add-unit-test` — Unit tests in `test/domain/asr/asr_segmentation_test.dart` and dual-model integration test in `test/integration/tinyasr_ffi_test.dart`.
+- `dart-run-static-analysis` — `flutter analyze` verification (`0 issues`).
+- `flutter-apply-architecture-best-practices` — Pure domain logic isolated in `lib/domain/asr/asr_segmentation.dart`, service logic in `tinyasr_runner.dart` / `pipeline_runner.dart` / `run_storage.dart`, state in `AppController`, lean widgets.
+- `flutter-implement-json-serialization` — Typed `fromJson`/`toJson` on `ModelMemoryEntry`, `AsrSegmentLog`, `AsrFallbackSummary`, `VadSegmentRange`, `AsrWord.lang`, and `RunResult` linking fields.
+- *(Note: no dedicated TDD, systematic-debugging, or code-review skill is installed in this environment; those practices were applied directly alongside a manual self-review pass before testing and building.)*
+
+### Test Results (local + CI)
+- `flutter analyze`: **`No issues found!`**
+- `flutter test -r expanded`: **`38/38 passed`** (with host `libtinyasr_ffi.so`, `en-es-it-pt.tzf`, `ta-te-kn-ml.tzf`, `en-ru-uk.tzf`, and `silero_vad.onnx`):
+  - `test/domain/asr/asr_segmentation_test.dart`: fallback decision rules (`ml=0/en=10` on `5 s` → `en`, `ml=8` on `5 s` → skip `en`/`ml_ok`, `ml=2/en=2` on `5 s` → `ml`/`en_not_better`, `1.0 s` → skip `en`/`too_short`, `1.5×` exact boundary, `0/0`, `always_both`, `off`), segment merging/splitting/clamping, timestamp offset & neighbour-padding deduplication, `ML`/`EN`/`ML+EN` turn tags, serialization round-trips, and `RunStorage` VAD cache + `audioRunId` WAV resolution.
+  - `test/integration/tinyasr_ffi_test.dart`:
+    - Mono/duplicated-stereo `jfk.wav` (`beam=1`, `threads=1` vs `4`) byte-identical float32 dump and transcript.
+    - Dual-model `en_ml_sample.wav` (`jfk.wav` 11 s EN Public Domain + 1 s silence + `File:Benyamin.ogg` `40–48 s` ML `CC BY-SA 3.0`, documented in `test/fixtures/SOURCES.md`): produces words in **both halves** (`>= 10` EN-half words, `>= 3` ML-half words), `en` emits `>= 15` words on segment 0, `ml` wins segment 1 (`en == 0`).
+
+### APK Size Before and After (`arm64-v8a` release)
+| Metric | Before (`0.2.0+2`, `9e666e4`) | After (`0.3.0+3`) | Delta |
+|---|---:|---:|---:|
+| APK file size (`stat -c '%s'`) | `116,431,841` B (`111.04 MiB`) | `149,948,303` B (`142.99 MiB`) | **`+33,516,462` B (`+31.96 MiB`)** |
+| Uncompressed total | `118.36 MiB` | `154.97 MiB` | `+36.61 MiB` |
+| Compressed ZIP entries | `110.94 MiB` | `142.91 MiB` | `+31.97 MiB` |
+| `en-ru-uk.tzf` (`TZF3`) | — | `36.49 MiB` uncomp / `31.84 MiB` comp | `+31.84 MiB` comp |
+| `ta-te-kn-ml.tzf` (`TZF7`) | `41.32 MiB` / `36.93 MiB` | `41.32 MiB` / `36.93 MiB` | `0` |
+| `silero_vad.onnx` | `2.10 MiB` / `1.85 MiB` | `2.10 MiB` / `1.85 MiB` | `0` |
+| `campplus` `.onnx` | `26.97 MiB` / `24.61 MiB` | `26.97 MiB` / `24.61 MiB` | `0` |
+| ABIs included | `arm64-v8a` only | `arm64-v8a` only | `0` |
+
+### Memory Breakdown (Before vs After)
+On-device Android measurements cannot be collected in this remote VM (no phone or emulator). Measured on **x86_64 host** via `/proc/self/status` loading directly through `libtinyasr_ffi.so`:
+
+| Step (host `x86_64` ctypes probe) | `VmRSS` | `VmHWM` | Delta RSS |
+|---|---:|---:|---:|
+| Baseline Python process | `9,800 KB` (`9.6 MiB`) | `9,800 KB` (`9.6 MiB`) | — |
+| After `tinyasr_load_file(ta-te-kn-ml.tzf, silero_vad.onnx)` | `63,612 KB` (`62.1 MiB`) | `65,692 KB` (`64.2 MiB`) | **`+52.6 MiB`** |
+| After `tinyasr_load_file(en-ru-uk.tzf, silero_vad.onnx)` (both loaded) | `114,092 KB` (`111.4 MiB`) | `114,092 KB` (`111.4 MiB`) | **`+49.3 MiB`** |
+| After decoding `jfk.wav` + `ml_benyamin_10s.wav` | `135,912 KB` (`132.7 MiB`) | `150,420 KB` (`146.9 MiB`) | `+21.3 MiB` |
+| After `tinyasr_free(en)` then `tinyasr_free(ml)` | `133,756 KB` (`130.6 MiB`) | `150,420 KB` (`146.9 MiB`) | `-2.1 MiB` *(glibc arena retains freed heap pages)* |
+
+- **Expected Android impact:** Loading `en-ru-uk.tzf` adds roughly **`+49 MiB` RSS** during Stage 4 compared to `0.2.0+2` (`off` mode avoids loading `en-ru-uk.tzf` entirely). Before/after on-device numbers for `sherpa_vad`, `campplus`, `tinyasr_ml`, and `tinyasr_en` will be captured automatically in `result.json -> memory.models` on the next phone run (compare `englishFallback: off` vs `auto` via **Re-run ASR**).
+- Note: The previous 349–406 MB device peak was recorded before per-model logging existed; freeing `vad` and `extractor` before Stage 4 was already in place in `pipeline_runner.dart`, and `0.3.0+3` additionally calls `rootBundle.evict` during first-run asset extraction and keeps native PCM buffers bounded to one `<= 20.4 s` segment (`<= 1.3 MB`).
+
+### Deviations from the Brief & Why
+1. **Conditional loading of `en-ru-uk.tzf`:** Loaded once at the start of Stage 4 whenever `englishFallback != 'off'` (`auto` and `always_both`); skipped in `off` mode so `off` remains a true memory/speed baseline against `0.2.0+2`.
+2. **Real-model integration test in CI:** Runs on the x86_64 Ubuntu GitHub Actions runner using host `libtinyasr_ffi.so` + real `ta-te-kn-ml.tzf` + `en-ru-uk.tzf` + `silero_vad.onnx` (no Android arm64 runner/emulator available). On `jfk.wav`, `ml` yields `18` words and `en` yields `22` words (`1.22× < 1.5×`), so the test uses `always_both` mode to verify both models run, `en` yields `>= 15` words on segment 0, `ml` wins segment 1 (`en == 0`), and words appear in both halves.
+3. **Fixture licence:** `en_ml_sample.wav` combines Public Domain `jfk.wav` with `File:Benyamin.ogg` (`CC BY-SA 3.0`, Wikimedia Commons), which is freely licensed and compatible with the repo's GPL-3.0-or-later licence (`test/fixtures/SOURCES.md`).
+4. **No Android device memory numbers yet:** Documented x86_64 measured RSS deltas above; real Nothing A059 `memory.models` numbers must be read from the next phone export zip.
+
+
