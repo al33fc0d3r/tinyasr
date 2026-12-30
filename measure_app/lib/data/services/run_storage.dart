@@ -29,6 +29,10 @@ class RunStorage {
   File unitsMetaFile(String runId) => File(p.join(runDir(runId).path, 'units_meta.json'));
   File unitsEmbeddingsFile(String runId) =>
       File(p.join(runDir(runId).path, 'units_embeddings.bin'));
+  File windowsMetaFile(String runId) =>
+      File(p.join(runDir(runId).path, 'windows_meta.json'));
+  File windowsEmbeddingsFile(String runId) =>
+      File(p.join(runDir(runId).path, 'windows_embeddings.bin'));
   File vadSegmentsFile(String runId) =>
       File(p.join(runDir(runId).path, 'vad_segments.json'));
   File recordedWavFile(String runId) => File(p.join(runDir(runId).path, 'recording.wav'));
@@ -142,6 +146,81 @@ class RunStorage {
     }
     return units;
   }
+
+  Future<void> saveWindowsCache(
+    String runId,
+    List<WindowEmbedding> windows,
+  ) async {
+    final dir = runDir(runId);
+    await dir.create(recursive: true);
+    final dim = windows.isEmpty ? 0 : windows.first.embedding.length;
+    final meta = <String, dynamic>{
+      'dim': dim,
+      'count': windows.length,
+      'windows': windows
+          .map(
+            (w) => <String, dynamic>{
+              'segmentIndex': w.segmentIndex,
+              'start': w.start,
+              'end': w.end,
+            },
+          )
+          .toList(),
+    };
+    await windowsMetaFile(runId).writeAsString(jsonEncode(meta), flush: true);
+
+    final packed = Float32List(windows.length * dim);
+    for (var i = 0; i < windows.length; i++) {
+      packed.setAll(i * dim, windows[i].embedding);
+    }
+    await windowsEmbeddingsFile(runId).writeAsBytes(
+      packed.buffer.asUint8List(),
+      flush: true,
+    );
+  }
+
+  Future<List<WindowEmbedding>?> loadWindowsCache(String runId) async {
+    final metaFile = windowsMetaFile(runId);
+    final binFile = windowsEmbeddingsFile(runId);
+    if (!metaFile.existsSync() || !binFile.existsSync()) return null;
+
+    final meta =
+        jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+    final dim = (meta['dim'] as num?)?.toInt() ?? 0;
+    final list = meta['windows'] as List<dynamic>? ?? const [];
+    if (dim <= 0 || list.isEmpty) return const [];
+
+    final rawBytes = await binFile.readAsBytes();
+    final floats = Float32List.view(
+      rawBytes.buffer,
+      rawBytes.offsetInBytes,
+      rawBytes.lengthInBytes ~/ 4,
+    );
+    if (floats.length < list.length * dim) return null;
+
+    final windows = <WindowEmbedding>[];
+    for (var i = 0; i < list.length; i++) {
+      final w = list[i] as Map<String, dynamic>;
+      final emb = Float32List(dim);
+      final off = i * dim;
+      for (var d = 0; d < dim; d++) {
+        emb[d] = floats[off + d];
+      }
+      windows.add(
+        WindowEmbedding(
+          segmentIndex: (w['segmentIndex'] as num).toInt(),
+          start: (w['start'] as num).toDouble(),
+          end: (w['end'] as num).toDouble(),
+          embedding: emb,
+        ),
+      );
+    }
+    return windows;
+  }
+
+  bool hasWindowsCache(String runId) =>
+      windowsMetaFile(runId).existsSync() &&
+      windowsEmbeddingsFile(runId).existsSync();
 
   Future<void> saveVadSegments(String runId, List<VadSegmentRange> segments) async {
     final dir = runDir(runId);
@@ -259,8 +338,9 @@ class RunStorage {
       }
 
       if (run != null) {
-        final hasCache = unitsMetaFile(runId).existsSync() &&
-            unitsEmbeddingsFile(runId).existsSync();
+        final hasCache = hasWindowsCache(runId) ||
+            (unitsMetaFile(runId).existsSync() &&
+                unitsEmbeddingsFile(runId).existsSync());
         results.add(run.copyWith(hasEmbeddingsCache: hasCache));
       }
     }

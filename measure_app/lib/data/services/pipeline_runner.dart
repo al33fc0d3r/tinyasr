@@ -8,6 +8,7 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 import '../../domain/asr/asr_segmentation.dart';
 import '../../domain/diarization/attribution.dart';
 import '../../domain/diarization/clustering.dart';
+import '../../domain/diarization/spectral_clustering.dart';
 import '../../domain/diarization/unit_builder.dart';
 import '../../domain/diarization/vector_math.dart';
 import '../../domain/models/app_settings.dart';
@@ -39,6 +40,8 @@ class PipelineRequest {
     this.batteryStartPct,
     this.thermalStart,
     this.decodeVmHwmKb,
+    this.hwmResetDone = false,
+    this.hwmResetOk,
     this.dumpFloatOutputPath,
     this.cachedVadSegments,
     this.cachedSpeakerSegments,
@@ -68,6 +71,8 @@ class PipelineRequest {
   final int? batteryStartPct;
   final String? thermalStart;
   final int? decodeVmHwmKb;
+  final bool hwmResetDone;
+  final bool? hwmResetOk;
   final String? dumpFloatOutputPath;
   /// When provided (e.g. "Re-run ASR"), skips Silero VAD and reuses exact segments.
   final List<VadSegmentRange>? cachedVadSegments;
@@ -105,10 +110,13 @@ class PipelineOutcome {
     required this.totalWallSec,
     required this.totalRtf,
     required this.peakVmHwmKb,
+    this.maxVmRssKb,
+    this.hwmResetOk,
     required this.vadSegmentCount,
     required this.windowCount,
     required this.unitCount,
     required this.units,
+    this.windowEmbeddings = const [],
     required this.words,
     required this.clustering,
     this.vadSegments = const [],
@@ -122,10 +130,13 @@ class PipelineOutcome {
   final double totalWallSec;
   final double totalRtf;
   final int? peakVmHwmKb;
+  final int? maxVmRssKb;
+  final bool? hwmResetOk;
   final int vadSegmentCount;
   final int windowCount;
   final int unitCount;
   final List<SpeakerUnit> units;
+  final List<WindowEmbedding> windowEmbeddings;
   final List<AsrWord> words;
   final ClusteringOutput? clustering;
   final List<VadSegmentRange> vadSegments;
@@ -223,9 +234,21 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
   final logger = RunLogger(File(req.eventsLogPath));
   final totalSw = Stopwatch()..start();
 
+  var hwmResetOk = req.hwmResetOk;
+  if (!req.hwmResetDone) {
+    final (ok, err) = resetProcVmHwm();
+    hwmResetOk = ok;
+    logger.log('clear_refs', fields: {
+      'ok': ok,
+      'scope': 'pipeline_start',
+      'error': ?err,
+    });
+  }
+
   final stageTimings = <StageTiming>[];
   final modelMemory = <ModelMemoryEntry>[];
   var peakHwmKb = req.decodeVmHwmKb ?? readProcVmHwmKb();
+  int? maxVmRssKb = readProcVmRssKb();
   final wavHeader = StreamingWavReader.readHeaderSync(req.playbackWavPath);
   final sampleRate = wavHeader.sampleRate;
   final audioSec = req.audioDurationSec > 0
@@ -233,7 +256,19 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
       : wavHeader.durationSec;
   final safeAudioSec = audioSec > 0 ? audioSec : 0.001;
 
+  void recordRssSample(int? rss) {
+    if (rss != null && (maxVmRssKb == null || rss > maxVmRssKb!)) {
+      maxVmRssKb = rss;
+    }
+  }
+
   void updatePeak() {
+    recordRssSample(readProcVmRssKb());
+    for (final m in modelMemory) {
+      recordRssSample(m.rssBeforeKb);
+      recordRssSample(m.rssAfterKb);
+      recordRssSample(m.rssAfterFreeKb);
+    }
     final hwm = readProcVmHwmKb();
     if (hwm != null && (peakHwmKb == null || hwm > peakHwmKb!)) {
       peakHwmKb = hwm;
@@ -275,6 +310,7 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
   var segRanges = List<VadSegmentRange>.from(req.cachedVadSegments ?? const []);
   var vadSegCount = segRanges.length;
   var windowCount = req.cachedWindowCount;
+  var windowEmbeddings = <WindowEmbedding>[];
   var units = <SpeakerUnit>[];
   ClusteringOutput? clustering = (req.cachedSpeakerSegments != null &&
           req.cachedSpeakers != null &&
@@ -293,6 +329,7 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
   void recordModelFree(int memIdx) {
     if (memIdx < 0 || memIdx >= modelMemory.length) return;
     final afterFree = readProcVmRssKb();
+    recordRssSample(afterFree);
     final prev = modelMemory[memIdx];
     modelMemory[memIdx] = ModelMemoryEntry(
       model: prev.model,
@@ -487,9 +524,10 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
         windowsTotal: windowCount,
       );
 
-      final windowEmbeddings = <WindowEmbedding>[];
+      windowEmbeddings = <WindowEmbedding>[];
       if (allWindows.isNotEmpty) {
         final rssBefore = readProcVmRssKb();
+        recordRssSample(rssBefore);
         final loadSw = Stopwatch()..start();
         final extractor = sherpa.SpeakerEmbeddingExtractor(
           config: sherpa.SpeakerEmbeddingExtractorConfig(
@@ -500,6 +538,7 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
         );
         loadSw.stop();
         final rssAfter = readProcVmRssKb();
+        recordRssSample(rssAfter);
         final camMemIdx = modelMemory.length;
         final camMem = ModelMemoryEntry(
           model: 'campplus',
@@ -550,12 +589,14 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
             if (bucket > lastBucket) {
               lastBucket = bucket;
               final clampedPct = (bucket * 5).clamp(0, 100);
+              final curRss = readProcVmRssKb();
+              recordRssSample(curRss);
               logger.log('stage_progress', fields: {
                 'stage': 'embeddings',
                 'pct': clampedPct,
                 'windowsDone': i + 1,
                 'windowsTotal': allWindows.length,
-                'vmRssKb': readProcVmRssKb(),
+                'vmRssKb': curRss,
               });
               sendProgress(
                 'embeddings',
@@ -574,8 +615,14 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
         }
       }
 
-      units = buildUnitsFromWindows(windowEmbeddings);
-      unitCount = units.length;
+      final useSpectral = req.settings.clusteringMethod != 'legacy';
+      if (!useSpectral) {
+        units = buildUnitsFromWindows(windowEmbeddings);
+        unitCount = units.length;
+      } else {
+        units = <SpeakerUnit>[];
+        unitCount = 0;
+      }
       embSw.stop();
       updatePeak();
       final embWall = embSw.elapsedMicroseconds / 1e6;
@@ -602,7 +649,10 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
       final clSw = Stopwatch()..start();
       logger.log('stage_start', fields: {
         'stage': 'clustering',
+        'method': useSpectral ? 'spectral' : 'legacy',
+        'windows': windowEmbeddings.length,
         'units': units.length,
+        'exactSpeakers': req.settings.exactSpeakers,
         'threshold': req.settings.clusterThreshold,
         'centering': req.settings.centering,
         'maxK': req.settings.maxK,
@@ -610,18 +660,27 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
       sendProgress(
         'clustering',
         0.5,
-        'Clustering ${units.length} speech units...',
+        useSpectral
+            ? 'Clustering ${windowEmbeddings.length} windows (spectral)...'
+            : 'Clustering ${units.length} speech units (legacy)...',
         vadSegments: vadSegCount,
         windowsProcessed: windowCount,
         windowsTotal: windowCount,
       );
 
-      clustering = clusterUnits(
-        units,
-        threshold: req.settings.clusterThreshold,
-        centering: req.settings.centering,
-        maxK: req.settings.maxK,
-      );
+      if (useSpectral) {
+        clustering = clusterWindowsSpectral(
+          windowEmbeddings,
+          exactSpeakers: req.settings.exactSpeakers,
+        );
+      } else {
+        clustering = clusterUnits(
+          units,
+          threshold: req.settings.clusterThreshold,
+          centering: req.settings.centering,
+          maxK: req.settings.maxK,
+        );
+      }
       clSw.stop();
       updatePeak();
       final clWall = clSw.elapsedMicroseconds / 1e6;
@@ -635,13 +694,25 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
       );
       logger.log('stage_end', fields: {
         'stage': 'clustering',
+        'method': clustering.stats.method,
         'wallSec': clWall,
         'rtf': clWall / safeAudioSec,
+        'windows': clustering.stats.totalWindows,
+        'sampledWindows': clustering.stats.sampledWindows,
+        'samplingStep': clustering.stats.samplingStep,
+        'chosenP': clustering.stats.chosenP,
+        'kmax': clustering.stats.kmax,
+        'kBeforeMergeGuard': clustering.stats.kBeforeMergeGuard,
+        'kAfterMergeGuard': clustering.stats.kAfterMergeGuard,
+        'merges': clustering.stats.merges.map((m) => m.toJson()).toList(),
+        'exactSpeakers': clustering.stats.exactSpeakers,
+        'extraMemoryKb': clustering.stats.extraMemoryKb,
         'clustersBeforeCleanup': clustering.stats.clustersBeforeCleanup,
         'clustersAfterCleanup': clustering.stats.clustersAfterCleanup,
         'clustersFinal': clustering.stats.clustersFinal,
         'capApplied': clustering.stats.capApplied,
         'forcedMerges': clustering.stats.forcedMerges,
+        'vmRssKb': readProcVmRssKb(),
         'vmHwmKb': readProcVmHwmKb(),
       });
     } else if (clustering != null) {
@@ -672,7 +743,7 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
         0.0,
         fallbackMode == 'off'
             ? 'Loading tinyasr ML model...'
-            : 'Loading tinyasr ML + EN models...',
+            : 'Loading tinyasr ML model (EN lazy)...',
         vadSegments: vadSegCount,
         windowsProcessed: windowCount,
         windowsTotal: windowCount,
@@ -756,6 +827,11 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
         );
       }
 
+      for (final m in asrRes.modelMemory) {
+        recordRssSample(m.rssBeforeKb);
+        recordRssSample(m.rssAfterKb);
+        recordRssSample(m.rssAfterFreeKb);
+      }
       modelMemory.addAll(asrRes.modelMemory);
       asrSummary = asrRes.asrSummary;
       words = asrRes.words;
@@ -787,6 +863,7 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
         'words': words.length,
         'englishFallback': fallbackMode,
         if (asrSummary != null) ...{
+          'enModelLoaded': asrSummary.enModelLoaded,
           'segmentCount': asrSummary.segmentCount,
           'segmentsKeptMl': asrSummary.segmentsKeptMl,
           'segmentsKeptEn': asrSummary.segmentsKeptEn,
@@ -819,10 +896,13 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
         totalWallSec: totalWall,
         totalRtf: totalRtf,
         peakVmHwmKb: peakHwmKb,
+        maxVmRssKb: maxVmRssKb,
+        hwmResetOk: hwmResetOk,
         vadSegmentCount: vadSegCount,
         windowCount: windowCount,
         unitCount: unitCount,
         units: units,
+        windowEmbeddings: windowEmbeddings,
         words: words,
         clustering: clustering,
         vadSegments: segRanges,
@@ -832,6 +912,7 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
     });
   } catch (err, stack) {
     totalSw.stop();
+    updatePeak();
     logger.error('pipeline_failed', err: err, stackTrace: stack);
     send.send(<String, dynamic>{
       'type': 'done',
@@ -840,10 +921,13 @@ Future<void> _pipelineEntry(_IsolateArgs args) async {
         totalWallSec: req.decodeWallSec + (totalSw.elapsedMicroseconds / 1e6),
         totalRtf: (req.decodeWallSec + (totalSw.elapsedMicroseconds / 1e6)) / safeAudioSec,
         peakVmHwmKb: peakHwmKb,
+        maxVmRssKb: maxVmRssKb,
+        hwmResetOk: hwmResetOk,
         vadSegmentCount: vadSegCount,
         windowCount: windowCount,
         unitCount: unitCount,
         units: units,
+        windowEmbeddings: windowEmbeddings,
         words: words,
         clustering: clustering,
         vadSegments: segRanges,

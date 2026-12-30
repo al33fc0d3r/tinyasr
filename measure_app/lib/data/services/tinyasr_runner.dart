@@ -31,6 +31,17 @@ int? readProcStatusKb(String key) {
 int? readProcVmHwmKb() => readProcStatusKb('VmHWM');
 int? readProcVmRssKb() => readProcStatusKb('VmRSS');
 
+/// Resets Linux per-process `VmHWM` peak by writing `5` to `/proc/self/clear_refs`.
+/// Returns `(ok, errorMessage)`.
+(bool, String?) resetProcVmHwm() {
+  try {
+    File('/proc/self/clear_refs').writeAsStringSync('5', flush: true);
+    return (true, null);
+  } catch (e) {
+    return (false, e.toString());
+  }
+}
+
 class TinyAsrChunkStats {
   const TinyAsrChunkStats({
     required this.chunkIndex,
@@ -745,20 +756,7 @@ TinyAsrRunResult transcribeSegmentsWithTinyAsr({
     modelMemory.add(mlLoaded.$2);
 
     var enMemIdx = -1;
-    if (fallbackMode != 'off') {
-      final enLoaded = _loadTinyAsrModelWithMemory(
-        bindings: bindings,
-        modelLabel: 'tinyasr_en',
-        asrModelPath: enAsrModelPath,
-        vadModelPath: vadModelPath,
-        threads: env.resolvedThreads,
-        errBuf: errBuf,
-        logger: logger,
-      );
-      enModels = enLoaded.$1;
-      enMemIdx = modelMemory.length;
-      modelMemory.add(enLoaded.$2);
-    }
+    var enModelLoaded = false;
 
     if (dumpFloatOutputPath != null) {
       final f = File(dumpFloatOutputPath);
@@ -848,19 +846,33 @@ TinyAsrRunResult transcribeSegmentsWithTinyAsr({
           nextEmptyArrayCount += mlRes.emptyArrays;
           lastPositionSec = seg.paddedStart + mlRes.finalPosSec;
 
-          // 2) Optional English fallback pass on the same native float buffer.
-          final runEn = enModels != ffi.nullptr &&
-              shouldRunEnglishFallback(
-                mode: fallbackMode,
-                segmentDurationSec: seg.coreDurationSec,
-                mlWordCount: mlRes.words.length,
-                minSegmentDurationSec: minSegmentDurationSec,
-                minWordsPerSec: minWordsPerSec,
-              );
+          // 2) Lazy English fallback pass on the same native float buffer.
+          final runEn = shouldRunEnglishFallback(
+            mode: fallbackMode,
+            segmentDurationSec: seg.coreDurationSec,
+            mlWordCount: mlRes.words.length,
+            minSegmentDurationSec: minSegmentDurationSec,
+            minWordsPerSec: minWordsPerSec,
+          );
 
           List<AsrWord>? enWords;
           double? enWallSec;
           if (runEn) {
+            if (enModels == ffi.nullptr) {
+              final enLoaded = _loadTinyAsrModelWithMemory(
+                bindings: bindings,
+                modelLabel: 'tinyasr_en',
+                asrModelPath: enAsrModelPath,
+                vadModelPath: vadModelPath,
+                threads: env.resolvedThreads,
+                errBuf: errBuf,
+                logger: logger,
+              );
+              enModels = enLoaded.$1;
+              enMemIdx = modelMemory.length;
+              modelMemory.add(enLoaded.$2);
+              enModelLoaded = true;
+            }
             fallbackRan++;
             final enSw = Stopwatch()..start();
             final enRes = _runSingleFilePass(
@@ -952,6 +964,7 @@ TinyAsrRunResult transcribeSegmentsWithTinyAsr({
 
       logger?.log('tinyasr_drain_summary', fields: {
         'mode': fallbackMode,
+        'enModelLoaded': enModelLoaded,
         'segments': segLogs.length,
         'keptMl': keptMl,
         'keptEn': keptEn,
@@ -974,6 +987,7 @@ TinyAsrRunResult transcribeSegmentsWithTinyAsr({
         segmentsKeptEn: keptEn,
         segmentsFallbackRan: fallbackRan,
         extraAsrWallSec: extraAsrWallSec,
+        enModelLoaded: enModelLoaded,
         segments: segLogs,
       );
 
