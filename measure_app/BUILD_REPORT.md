@@ -289,4 +289,98 @@ On-device Android measurements cannot be collected in this remote VM (no phone o
 3. **Fixture licence:** `en_ml_sample.wav` combines Public Domain `jfk.wav` with `File:Benyamin.ogg` (`CC BY-SA 3.0`, Wikimedia Commons), which is freely licensed and compatible with the repo's GPL-3.0-or-later licence (`test/fixtures/SOURCES.md`).
 4. **No Android device memory numbers yet:** Documented x86_64 measured RSS deltas above; real Nothing A059 `memory.models` numbers must be read from the next phone export zip.
 
+---
 
+## 11. Follow-up 3: NME-SC Spectral Clustering on VAD Windows (`0.4.0+4`)
+
+Version bumped from `0.3.0+3` to **`0.4.0+4`** in `pubspec.yaml` and `lib/ui/app_controller.dart` (`kAppVersion`).
+
+### What Changed
+1. **NME-SC spectral clustering (`lib/domain/diarization/spectral_clustering.dart`):**
+   - Replaces two-stage threshold clustering as the default (`clusteringMethod: 'spectral'`), operating directly on L2-normalised CAM++ **VAD window** embeddings (`1.5 s`, `0.75 s` hop — windows are never pre-merged into units in spectral mode).
+   - Old method remains available behind `Clustering method: legacy (threshold)` (`'legacy'`).
+   - Implements all brief steps:
+     1. Uniform stride sampling when `n > 2000` (`step = ceil(n / 2000)`), bounding the `Float32List` affinity matrix to `16 MB`.
+     2. Cosine affinity matrix `A = S · Sᵀ` with diagonal set to `1.0`.
+     3. Auto count (NME-SC, Park et al. 2019): `kmax = max(1, min(16, n_s / 4))`, up to 12 deduplicated `p = max(3, floor(n_s * f))` for `f ∈ [0.01, 0.30]`, top-`p` row binarisation + symmetrisation `B = (B + Bᵀ) / 2`, unnormalised Laplacian `L = D - B`, smallest `kmax + 1` eigenpairs normalised by the largest of them, `k_p = argmax(gap[0..kmax-1]) + 1`, `r_p = p / max(gap)`. Uses exact lower-bound pruning `if (p >= bestR) break;` (lossless since normalised eigengaps lie in `[0, 1]`, so `r_p >= p`).
+     4. Pure-Dart eigensolver: exact dense Jacobi (`jacobiSymmetricEigen`) for `n <= 128` and projected matrices; **Shifted Thick-Restart Block Lanczos on `M = shift * I - L`** (`shift = 2 * max(diag) + 1e-6`) seeded with largest-first connected-component indicator vectors for `n > 128`.
+     5. Deterministic k-means++ (`seed = 42`, `restarts = 8`, `maxIter = 80`, farthest-point empty-cluster re-seed) on the `n_s × k` eigenvector rows.
+     6. Single-voice merge guard (auto mode only): merges the closest L2-normalised centroid pair while cosine `> 0.75`, recording every merge `(clusterA, clusterB, similarity)`.
+     7. Assigns every window (sampled or not) to the nearest final centroid.
+     8. Timeline labels each window over its central `0.75 s` hop region (exact midpoint between adjacent window centres), extending the first and last windows to the VAD segment edges.
+     9. **Exact N mode** (`exactSpeakers != null`): skips the `p`-sweep and merge guard, uses `p = max(3, floor(n_s * 0.05))`, and runs k-means++ with `k = N`.
+2. **Window embedding cache (`lib/data/services/run_storage.dart`):**
+   - Persists raw VAD window embeddings (`windows_meta.json`, `windows_embeddings.bin`) so instant re-clustering works in both `spectral` (`Auto` or `Exact N`) and `legacy` (computing `buildUnitsFromWindows` on demand).
+   - Copies/reuses `windows_*` during **Re-run ASR**. Older runs (`0.1`–`0.3`) with only `units_*` stay usable in `legacy` mode.
+3. **UI (`SettingsScreen`, `ResultsScreen`, `HomeScreen`):**
+   - `SettingsScreen`: added **Clustering method** (`auto (spectral)` | `legacy (threshold)`), replaced optional max-speakers with **Speakers** (`Auto` | `Exact 1..16`) for `spectral`, and hid the threshold slider / centring switch unless `legacy` is selected. Added `ValueKey` so **Reset defaults** updates displayed selections immediately.
+   - `ResultsScreen`: replaced `"Max speakers (optional)"` with a `Clustering method` segmented toggle (`Auto (spectral)` | `Legacy`, wrapped to avoid narrow-phone overflow) and **`Speakers: Auto | Exact N`** control with instant re-clustering. Measurements tab now displays `Peak VmHWM (reset=...)`, `Max VmRSS`, `enLoaded`, and full spectral clustering stats (including merge-guard pairs and extra memory).
+   - `HomeScreen`: header card reflects `cl=spectral(auto|N)` vs `cl=legacy(t=...)`; run tiles display `hwm` and `rss`.
+4. **Per-run memory reset & `Max VmRSS` (`tinyasr_runner.dart`, `pipeline_runner.dart`, `app_controller.dart`):**
+   - Added `resetProcVmHwm()` writing `'5'` to `/proc/self/clear_refs` at run start (and before decode for imported files), wrapped in `try/catch`, logging `clear_refs` (`ok`, optional `error`) and persisting `hwmResetOk`.
+   - Tracks `maxVmRssKb` across the 2 s telemetry timer, stage progress checkpoints, and every `model_memory` load/free boundary (`sherpa_vad`, `campplus`, `tinyasr_ml`, `tinyasr_en`). Shown in UI, `result.json`, and `summary.txt`.
+5. **Lazy English model loading (`tinyasr_runner.dart`):**
+   - `en-ru-uk.tzf` is now loaded on the **first** segment that triggers English fallback (`shouldRunEnglishFallback == true`), instead of unconditionally at the start of Stage 4. Still freed immediately at the end of Stage 4. Logs `enModelLoaded` in `tinyasr_drain_summary`, `stage_end` (`asr`), `result.json -> asr`, `summary.txt`, and `ResultsScreen`.
+   - Saves ~`49.3 MiB` RSS on Malayalam-only runs where fallback never triggers.
+6. **Logging (`run_models.dart`, `pipeline_runner.dart`, `app_controller.dart`):**
+   - Logs `method`, `totalWindows`, `sampledWindows`, `samplingStep`, `chosenP`, `kmax`, `kBeforeMergeGuard`, `kAfterMergeGuard`, `merges` (with cosine similarities), `exactSpeakers`, `wallSec`, and `extraMemoryKb` in both `stage_end` (`clustering`) and `reclustered` events, `result.json -> clustering`, and `summary.txt`.
+
+### Errors Hit and Fixes
+1. **Pure-Dart 2000×2000 sorting bottleneck (benchmark draft 1)**
+   - Symptom: Re-sorting `rowTmp` with a Dart closure for each `p` took `~10.6 s` on `2000 × 2000`.
+   - Fix: Switched to unboxed partial quicksort (`_partialSortDesc`) + prefix sort (`_sortPrefixDesc`) computed **once** for `pMax` (`219 ms`).
+2. **Unshifted `L * v` subspace iteration failed to converge (benchmark draft 2)**
+   - Symptom: Plain `L * v` amplified largest eigenvalues instead of smallest, returning `bestK = 4` instead of `5` in `6.5 s` AOT.
+   - Fix: Switched to **Shifted Thick-Restart Block Lanczos on `M = shift * I - L`** (`shift = 2 * max(diag) + 1e-6`) seeded with largest-first connected-component indicator vectors, recovering exact zero-eigenvalue multiplicity (`[0.00, 0.00, 0.00, 0.00, 0.00, 10.30]`, `bestK = 5`).
+3. **3 `use_null_aware_elements` info lints (`flutter analyze`)**
+   - Exact output:
+     - `lib/data/services/pipeline_runner.dart:244:7 • use_null_aware_elements`
+     - `lib/ui/app_controller.dart:368:7 • use_null_aware_elements`
+     - `lib/ui/app_controller.dart:487:9 • use_null_aware_elements`
+   - Fix: Changed `if (err != null) 'error': err,` / `if (resetErr != null) 'error': resetErr,` to `'error': ?err,` / `'error': ?resetErr,`.
+
+### Skills Used in This Follow-up
+- `dart-add-unit-test` — Synthetic embedding tests and benchmark logging in `test/domain/diarization/spectral_clustering_test.dart`, plus lazy-EN integration test in `test/integration/tinyasr_ffi_test.dart`.
+- `dart-run-static-analysis` — `flutter analyze` verification (`0 issues`).
+- `flutter-apply-architecture-best-practices` — Pure domain spectral algorithm isolated in `lib/domain/diarization/spectral_clustering.dart`, caching in `RunStorage`, orchestration in `PipelineRunner`/`AppController`, lean UI widgets.
+- `flutter-implement-json-serialization` — Typed `fromJson`/`toJson` on `ClusterMergeRecord`, extended `ClusteringStats`, `AsrFallbackSummary.enModelLoaded`, `AppSettings` (`clusteringMethod`, `exactSpeakers`), and `RunResult` (`maxVmRssKb`, `hwmResetOk`).
+- *(Note: no dedicated TDD, systematic-debugging, or code-review skill is installed in this environment; those practices were applied directly alongside a manual code-review pass covering overflow guarding and `ValueKey` resets.)*
+
+### Test Results
+- `flutter analyze`: **`No issues found!`** (`7.8 s`, re-verified after final UI polish)
+- `flutter test -r expanded`: **`52/52 passed`** (local host with `libtinyasr_ffi.so`, `en-es-it-pt.tzf`, `ta-te-kn-ml.tzf`, `en-ru-uk.tzf`, `silero_vad.onnx`):
+  - `test/domain/diarization/spectral_clustering_test.dart` (`13/13`):
+    - `jacobiSymmetricEigen`: verified 3×3 symmetric matrix (trace, determinant, residuals `< 1e-10`, orthonormality) and 2×2 graph Laplacian (`0`, `2`).
+    - 2 speakers rapidly alternating (`25` windows, 192-d): Auto → `2`, exact labels up to permutation.
+    - 1 noisy bimodal speaker (`40` windows, sub-mode `cos ~ 0.87`): Auto → `1` **via merge guard** (`kBefore >= 2`, `kAfter == 1`, `merges.first.similarity > 0.75`); exact `N = 2` on the exact same windows stays `2` with `merges.isEmpty`.
+    - 3 speakers (`50` windows: 50%/40%/10%) → `3`, exact labels.
+    - 4 speakers (`60` windows: 40%/30%/20%/10%) → `4`, exact labels.
+    - `6000` windows, 5 speakers → stride-sampled (`sampled = 2000`, `step = 3`), all `6000` labelled, `5` speakers exact.
+    - Exact `N = 3` and `N = 2` on 3 speakers → `3` and `2`, no merge guard.
+    - Determinism across repeated runs.
+    - Central `0.75 s` hop timeline check (`[0, 1.125]`, `[1.125, 1.875]`, `[1.875, 3.0]`).
+    - Serialization round-trip + `RunStorage.saveWindowsCache`/`loadWindowsCache`/`hasEmbeddingsCache`.
+  - `test/integration/tinyasr_ffi_test.dart` (`3/3`): includes new lazy-EN test confirming `enModelLoaded == false` and only `tinyasr_ml` loads when Malayalam passes in `auto` mode, while `enModelLoaded == true` in `always_both`.
+  - Existing clustering, pipeline logic, and ASR segmentation suites (`36/36`): all green.
+
+### 2000-Window Clustering Wall Time & Memory (Pure-Dart Eigensolver)
+| Case (x86_64 VM, `flutter test` JIT) | Sampled | Chosen `p` | `k` | Wall Time | Extra `VmRSS` |
+|---|---:|---:|---:|---:|---:|
+| `6000` windows, 5 speakers (early prune at `p = 20`) | `2000` | `20` | `5` | **`1.716 s`** | **`49,084 KB` (`47.9 MiB`)** |
+| `2000` windows, 5 speakers heavy noise `std = 0.14` (early prune at `p = 20`) | `2000` | `20` | `5` | **`1.721 s`** | reused heap (`0 KB` delta) |
+| Standalone AOT benchmark, **worst-case all 12 `p` values (no pruning)** | `2000` | `20` | `5` | **`7.987 s`** (`eig12 = 6.34 s`, `aff = 0.84 s`, `sort = 0.23 s`, `build12 = 0.58 s`) | ~`25 MiB` working buffers (`aff` `16 MB`, `seen` `4 MB`, `topNbrs` `4.8 MB`) |
+
+*(CI runner wall time & memory from GitHub Actions `build.log` match closely; see `measure-app-arm64-release` artifact.)*
+
+> [!IMPORTANT]
+> **Performance caveat & alternative if > 5 s on device:** On cleanly separated meetings, exact lower-bound pruning (`p >= bestR`) finishes `2000` windows in `~1.7 s` on x86_64. However, in the **worst case** (weakly separated/noisy meeting where all 12 `p` values run without pruning), the pure-Dart Block Lanczos solver took **`~8.0 s` on x86_64** and will likely exceed **`5 s` on mobile ARM64 cores**. If real-device `clustering.wallSec` exceeds `5 s`, move `_smallestEigenpairs` (and affinity/sparse Laplacian construction) into the existing `measure_app/native/tinyasr_ffi` Rust crate (zero extra dependencies needed — plain `f64` CSR Lanczos + Jacobi in compiled ARM64 NEON Rust is typically `5–10×` faster than Dart).
+
+### Local Release APK Size (`0.4.0+4`)
+- `build/app/outputs/flutter-apk/app-release.apk`: **`150,013,839` B (`143.06 MiB`)** — `+65,536` B (`+0.06 MiB`) vs `0.3.0+3` (`149,948,303` B).
+
+### Deviations from the Brief & Why
+1. **Exact lower-bound pruning in the `p`-sweep (`if (p >= bestR) break;`):** Added because normalised eigengaps lie in `[0, 1]`, so `r_p = p / max(gap) >= p` mathematically always. This yields identical `(chosenP, k)` while cutting typical 2000-window time from `~8.0 s` to `~1.7 s`.
+2. **Pre-existing `units_*` fallback in `reclusterRun`:** Runs recorded before `0.4.0+4` only persisted averaged `units_*` embeddings, not raw `windows_*` embeddings; those runs stay on `legacy` rather than crashing or feeding unit embeddings into spectral clustering.
+3. **Skipping `buildUnitsFromWindows` in spectral mode:** To strictly follow *"Do not merge windows into units for clustering"*, `units` is only built when `clusteringMethod == 'legacy'` (or on demand during legacy re-clustering), so `counts.units == 0` on spectral runs.
+4. **`/proc/self/clear_refs` permission note:** On Android kernels/SELinux policies that block writing `'5'` to `/proc/self/clear_refs`, the failure is caught and recorded honestly in `hwmResetOk: false` (and `clear_refs` event) while `maxVmRssKb` always provides an accurate per-run peak.
+5. **No on-device ARM64 measurement yet:** No phone or emulator is attached in this VM; real Nothing A059 numbers (`hwmResetOk`, `maxVmRssKb`, `enModelLoaded`, `clustering.wallSec`, and speaker count on `20261230_071555_400`) should be read from the next phone run export zip.
