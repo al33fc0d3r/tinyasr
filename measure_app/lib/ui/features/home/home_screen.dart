@@ -206,7 +206,33 @@ class _HomeScreenState extends State<HomeScreen> {
                           'VAD=${s.vadThreshold.toStringAsFixed(2)} · t=${s.clusterThreshold.toStringAsFixed(2)}',
                           style: const TextStyle(fontSize: 12, color: Colors.black87),
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            for (final src in const [
+                              ('UNPROCESSED', 'UNPROCESSED'),
+                              ('VOICE_RECOGNITION', 'VOICE_REC'),
+                              ('MIC', 'MIC'),
+                              ('VOICE_COMMUNICATION', 'VOICE_COMM'),
+                              ('CAMCORDER', 'CAMCORDER'),
+                            ])
+                              ChoiceChip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(src.$2, style: const TextStyle(fontSize: 10)),
+                                selected: s.audioSource == src.$1 ||
+                                    (s.audioSource == 'AUTO' &&
+                                        effectiveSource == src.$1),
+                                onSelected: (c.isRecording || c.isProcessing)
+                                    ? null
+                                    : (_) => c.updateSettings(
+                                          s.copyWith(audioSource: src.$1),
+                                        ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
                         if (c.isRecording)
                           Center(
                             child: Text(
@@ -294,6 +320,13 @@ class _HomeScreenState extends State<HomeScreen> {
       RunStatus.interrupted => Colors.orange,
       RunStatus.running => Colors.blue,
     };
+    final micSource = run.sourceType == 'recorded'
+        ? (run.inputInfo['actualSource'] ?? run.inputInfo['requestedSource'] ?? 'recorded')
+        : 'imported';
+    final rerunTag = run.parentRunId != null ? ' · Re-run' : '';
+    final fbTag = run.asrSummary != null
+        ? ' · fb:${run.asrSummary!.setting}(ml=${run.asrSummary!.segmentsKeptMl}/en=${run.asrSummary!.segmentsKeptEn})'
+        : '';
 
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 4),
@@ -303,12 +336,12 @@ class _HomeScreenState extends State<HomeScreen> {
           color: badgeColor,
         ),
         title: Text(
-          '${run.runId} · ${formatDurationSec(run.audioDurationSec)}',
+          '${run.runId} · ${formatDurationSec(run.audioDurationSec)}$rerunTag',
           style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
         ),
         subtitle: Text(
-          '${run.status.name.toUpperCase()} · ${run.speakers.length} spk · '
-          '${run.wordCount} words · RTF ${run.totalRtf.toStringAsFixed(2)} · '
+          '${run.status.name.toUpperCase()} · $micSource · ${run.speakers.length} spk · '
+          '${run.wordCount} words$fbTag · RTF ${run.totalRtf.toStringAsFixed(2)} · '
           'peak ${formatKbMb(run.peakVmHwmKb)}',
           style: const TextStyle(fontSize: 11),
         ),

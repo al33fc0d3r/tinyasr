@@ -13,12 +13,14 @@ import '../data/services/platform_service.dart';
 import '../data/services/run_logger.dart';
 import '../data/services/run_storage.dart';
 import '../data/services/wav_reader.dart';
+import '../domain/asr/asr_segmentation.dart';
 import '../domain/diarization/attribution.dart';
 import '../domain/diarization/clustering.dart';
 import '../domain/models/app_settings.dart';
 import '../domain/models/run_models.dart';
+import '../domain/models/transcript_models.dart';
 
-const String kAppVersion = '0.2.0+2';
+const String kAppVersion = '0.3.0+3';
 const String kGitCommit = String.fromEnvironment('GIT_COMMIT', defaultValue: 'dev');
 const String kBuildType = kReleaseMode
     ? 'release'
@@ -435,9 +437,20 @@ class AppController extends ChangeNotifier {
     required Map<String, dynamic> inputInfo,
     required RunLogger logger,
     int? decodeVmHwmKb,
+    String? parentRunId,
+    String? audioRunId,
+    List<VadSegmentRange>? cachedVadSegments,
+    List<SpeakerUnit>? cachedUnits,
+    List<SpeakerSegment>? cachedSpeakerSegments,
+    List<SpeakerInfo>? cachedSpeakers,
+    ClusteringStats? cachedClusteringStats,
+    int cachedWindowCount = 0,
+    int cachedUnitCount = 0,
   }) async {
     final createdAtIso = DateTime.now().toUtc().toIso8601String();
-    final runSettings = settings;
+    final runSettings = parentRunId == null
+        ? settings
+        : settings.copyWith(runAsr: true);
     _activeRunLogger = logger;
     _activeMemoryTimeline.clear();
     _lastStageSeen = '';
@@ -452,16 +465,16 @@ class AppController extends ChangeNotifier {
     currentStage = 'preparing';
     currentStageProgress = 0.0;
     progressMessage = 'Preparing models...';
-    liveVadSegments = 0;
-    liveWindowsDone = 0;
-    liveWindowsTotal = 0;
+    liveVadSegments = cachedVadSegments?.length ?? 0;
+    liveWindowsDone = cachedWindowCount;
+    liveWindowsTotal = cachedWindowCount;
     liveWordsCount = 0;
     liveLogTail = logger.recentTail();
     notifyListeners();
 
     await _platform.startForegroundService(
       mode: 'process',
-      title: 'Processing meeting',
+      title: parentRunId == null ? 'Processing meeting' : 'Re-running ASR',
       text: 'Preparing models...',
     );
 
@@ -472,6 +485,8 @@ class AppController extends ChangeNotifier {
     // Save initial "running" marker so startup recovery detects killed runs.
     final initialRun = RunResult(
       runId: runId,
+      parentRunId: parentRunId,
+      audioRunId: audioRunId,
       createdAtIso: createdAtIso,
       status: RunStatus.running,
       sourceType: sourceType,
@@ -544,6 +559,7 @@ class AppController extends ChangeNotifier {
           playbackWavPath: playbackWavPath,
           eventsLogPath: _storage!.eventsFile(runId).path,
           asrModelPath: models.asrModelPath,
+          enAsrModelPath: models.enAsrModelPath,
           vadModelPath: models.vadModelPath,
           campplusModelPath: models.campplusModelPath,
           audioDurationSec: effectiveDuration,
@@ -560,6 +576,12 @@ class AppController extends ChangeNotifier {
           dumpFloatOutputPath: runSettings.dumpTinyAsrInput
               ? _storage!.tinyasrFloatDumpFile(runId).path
               : null,
+          cachedVadSegments: cachedVadSegments,
+          cachedSpeakerSegments: cachedSpeakerSegments,
+          cachedSpeakers: cachedSpeakers,
+          cachedClusteringStats: cachedClusteringStats,
+          cachedWindowCount: cachedWindowCount,
+          cachedUnitCount: cachedUnitCount,
         ),
         onProgress: (update) {
           if (update.stage != _lastStageSeen) {
@@ -605,8 +627,13 @@ class AppController extends ChangeNotifier {
         );
       }).toList();
 
-      if (outcome.units.isNotEmpty) {
-        await _storage!.saveUnitsCache(runId, outcome.units);
+      final unitsToSave =
+          outcome.units.isNotEmpty ? outcome.units : (cachedUnits ?? const []);
+      if (unitsToSave.isNotEmpty) {
+        await _storage!.saveUnitsCache(runId, unitsToSave);
+      }
+      if (outcome.vadSegments.isNotEmpty) {
+        await _storage!.saveVadSegments(runId, outcome.vadSegments);
       }
       if (outcome.words.isNotEmpty) {
         await _storage!.saveRawWords(runId, outcome.words);
@@ -615,6 +642,8 @@ class AppController extends ChangeNotifier {
       final hasErr = outcome.errorMessage != null;
       final finalResult = RunResult(
         runId: runId,
+        parentRunId: parentRunId,
+        audioRunId: audioRunId,
         createdAtIso: createdAtIso,
         status: hasErr ? RunStatus.failed : RunStatus.completed,
         sourceType: sourceType,
@@ -632,6 +661,7 @@ class AppController extends ChangeNotifier {
         totalRtf: outcome.totalRtf,
         peakVmHwmKb: outcome.peakVmHwmKb ?? (endTel['vmHwmKb'] as num?)?.toInt(),
         memoryTimeline: List<MemorySample>.from(_activeMemoryTimeline),
+        modelMemory: outcome.modelMemory,
         batteryStartPct: batteryStart,
         batteryEndPct: batteryEnd,
         thermalStart: thermalStart,
@@ -641,21 +671,27 @@ class AppController extends ChangeNotifier {
         unitCount: outcome.unitCount,
         wordCount: outcome.words.length,
         clusteringStats: outcome.clustering?.stats,
+        asrSummary: outcome.asrSummary,
         speakers: outcome.clustering?.speakers ?? const [],
         segments: outcome.clustering?.segments ?? const [],
         words: outcome.words,
         errorMessage: outcome.errorMessage,
-        hasEmbeddingsCache: outcome.units.isNotEmpty,
+        hasEmbeddingsCache: unitsToSave.isNotEmpty,
       );
 
       await _storage!.saveRunResult(finalResult);
       logger.log('run_end', fields: {
         'status': finalResult.status.name,
+        'parentRunId': ?parentRunId,
         'totalWallSec': finalResult.totalWallSec,
         'totalRtf': finalResult.totalRtf,
         'peakVmHwmKb': finalResult.peakVmHwmKb,
         'speakers': finalResult.speakers.length,
         'words': finalResult.wordCount,
+        if (finalResult.asrSummary != null)
+          'asrSummary': finalResult.asrSummary!.toJson()..remove('segments'),
+        if (finalResult.modelMemory.isNotEmpty)
+          'modelMemory': finalResult.modelMemory.map((m) => m.toJson()).toList(),
         'batteryEndPct': batteryEnd,
         'thermalEnd': thermalEnd,
         if (hasErr) 'error': outcome.errorMessage,
@@ -701,6 +737,66 @@ class AppController extends ChangeNotifier {
       _activeRunLogger = null;
       notifyListeners();
     }
+  }
+
+  /// Re-transcribes the stored recording of [original] with the current ASR
+  /// settings, reusing cached VAD segments and speaker diarization results,
+  /// and saves the output as a new run linked to [original.runId].
+  Future<RunResult?> rerunAsr(RunResult original) async {
+    if (isRecording || isProcessing || _storage == null) return null;
+    final audioRunId = original.effectiveAudioRunId;
+    final wavPath = _storage!.resolvePlaybackWav(
+      original.runId,
+      audioRunId: audioRunId,
+    );
+    if (!File(wavPath).existsSync()) {
+      throw StateError('Original recording WAV not found on disk: $wavPath');
+    }
+
+    final cachedVad = await _storage!.loadVadSegments(original.runId) ??
+        await _storage!.loadVadSegments(audioRunId);
+    final cachedUnits = await _storage!.loadUnitsCache(original.runId) ??
+        await _storage!.loadUnitsCache(audioRunId);
+
+    final hasSpeakers = original.clusteringStats != null &&
+        original.speakers.isNotEmpty &&
+        original.segments.isNotEmpty;
+
+    final newRunId = _storage!.createRunId();
+    final logger = RunLogger(_storage!.eventsFile(newRunId));
+    _logRunHeader(logger, newRunId, original.sourceType);
+    logger.log('rerun_asr_requested', fields: {
+      'parentRunId': original.runId,
+      'audioRunId': audioRunId,
+      'reusedVadSegments': cachedVad?.length ?? 0,
+      'reusedSpeakers': hasSpeakers ? original.speakers.length : 0,
+      'englishFallback': settings.englishFallback,
+      'asrBeam': settings.asrBeam,
+      'asrThreads': settings.asrThreads,
+    });
+
+    final inputInfo = Map<String, dynamic>.from(original.inputInfo)
+      ..['parentRunId'] = original.runId
+      ..['audioRunId'] = audioRunId;
+
+    return _executePipelineForRun(
+      runId: newRunId,
+      sourceType: original.sourceType,
+      playbackWavPath: wavPath,
+      audioDurationSec: original.audioDurationSec,
+      decodeWallSec: 0.0,
+      inputInfo: inputInfo,
+      logger: logger,
+      parentRunId: original.runId,
+      audioRunId: audioRunId,
+      cachedVadSegments: cachedVad,
+      cachedUnits: cachedUnits,
+      cachedSpeakerSegments: hasSpeakers ? original.segments : null,
+      cachedSpeakers: hasSpeakers ? original.speakers : null,
+      cachedClusteringStats: hasSpeakers ? original.clusteringStats : null,
+      cachedWindowCount: original.windowCount,
+      cachedUnitCount: original.unitCount,
+    );
   }
 
   Future<void> _recordStageTransition(String nextStage) async {

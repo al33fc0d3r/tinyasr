@@ -87,6 +87,11 @@ class WavRecorder(private val context: Context) {
                 sourceCandidates.add("VOICE_RECOGNITION" to MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 sourceCandidates.add("MIC" to MediaRecorder.AudioSource.MIC)
             }
+            "VOICE_COMMUNICATION" -> {
+                sourceCandidates.add("VOICE_COMMUNICATION" to MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                sourceCandidates.add("VOICE_RECOGNITION" to MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                sourceCandidates.add("MIC" to MediaRecorder.AudioSource.MIC)
+            }
             else -> {
                 sourceCandidates.add("MIC" to MediaRecorder.AudioSource.MIC)
             }
@@ -292,8 +297,9 @@ class WavRecorder(private val context: Context) {
         val sources = listOf(
             "UNPROCESSED" to MediaRecorder.AudioSource.UNPROCESSED,
             "VOICE_RECOGNITION" to MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            "CAMCORDER" to MediaRecorder.AudioSource.CAMCORDER,
             "MIC" to MediaRecorder.AudioSource.MIC,
+            "VOICE_COMMUNICATION" to MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            "CAMCORDER" to MediaRecorder.AudioSource.CAMCORDER,
         )
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val unprocSupported = am

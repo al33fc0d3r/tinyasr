@@ -126,6 +126,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   DropdownMenuItem(value: 'UNPROCESSED', child: Text('UNPROCESSED')),
                   DropdownMenuItem(value: 'VOICE_RECOGNITION', child: Text('VOICE_RECOGNITION')),
                   DropdownMenuItem(value: 'MIC', child: Text('MIC')),
+                  DropdownMenuItem(value: 'VOICE_COMMUNICATION', child: Text('VOICE_COMMUNICATION')),
                   DropdownMenuItem(value: 'CAMCORDER', child: Text('CAMCORDER')),
                 ],
                 onChanged: (v) {
@@ -152,7 +153,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     : const Icon(Icons.hearing),
                 label: Text(
                   _probing
-                      ? 'Probing sources (~6 s)...'
+                      ? 'Probing sources (~7.5 s)...'
                       : 'Probe stereo sources (incl. CAMCORDER)',
                 ),
                 onPressed: _probing ? null : _runStereoProbe,
@@ -184,6 +185,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: s.englishFallback,
+                decoration: const InputDecoration(
+                  labelText: 'English fallback',
+                  helperText: 'Auto runs EN per segment (>=1.5s) when ML gives too few words.',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'auto', child: Text('auto (recommended)')),
+                  DropdownMenuItem(value: 'off', child: Text('off (continuous ML only)')),
+                  DropdownMenuItem(value: 'always_both', child: Text('always both (measure full cost)')),
+                ],
+                onChanged: (v) {
+                  if (v != null) {
+                    controller.updateSettings(s.copyWith(englishFallback: v));
+                  }
+                },
+              ),
+              const SizedBox(height: 12),
               DropdownButtonFormField<int>(
                 initialValue: s.asrBeam,
                 decoration: const InputDecoration(
@@ -224,38 +244,86 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   }
                 },
               ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                initialValue: s.tinyAsrKernel,
-                decoration: const InputDecoration(
-                  labelText: 'ASR SIMD kernel override (debug)',
-                  helperText: 'Cached per process; restart app after changing.',
-                  border: OutlineInputBorder(),
+              const SizedBox(height: 8),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: const Text(
+                  'Advanced ASR & debug settings',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                 ),
-                items: const [
-                  DropdownMenuItem(value: 'auto', child: Text('auto (default)')),
-                  DropdownMenuItem(value: 'f32', child: Text('f32 (reference fallback)')),
-                  DropdownMenuItem(value: 'scalar', child: Text('scalar')),
-                  DropdownMenuItem(value: 'neon', child: Text('neon')),
-                  DropdownMenuItem(value: 'dot', child: Text('dot (dotprod)')),
-                  DropdownMenuItem(value: 'i8mm', child: Text('i8mm')),
+                children: [
+                  const SizedBox(height: 4),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Fallback trigger: ML < ${s.fallbackMinWordsPerSec.toStringAsFixed(2)} words/s',
+                    ),
+                  ),
+                  Slider(
+                    min: 0.1,
+                    max: 2.0,
+                    divisions: 19,
+                    value: s.fallbackMinWordsPerSec.clamp(0.1, 2.0),
+                    label: s.fallbackMinWordsPerSec.toStringAsFixed(2),
+                    onChanged: (v) => controller.updateSettings(
+                      s.copyWith(
+                        fallbackMinWordsPerSec: double.parse(v.toStringAsFixed(2)),
+                      ),
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Keep EN if >= ${s.fallbackMinWordRatio.toStringAsFixed(2)}× ML words',
+                    ),
+                  ),
+                  Slider(
+                    min: 1.0,
+                    max: 3.0,
+                    divisions: 20,
+                    value: s.fallbackMinWordRatio.clamp(1.0, 3.0),
+                    label: s.fallbackMinWordRatio.toStringAsFixed(2),
+                    onChanged: (v) => controller.updateSettings(
+                      s.copyWith(
+                        fallbackMinWordRatio: double.parse(v.toStringAsFixed(2)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    initialValue: s.tinyAsrKernel,
+                    decoration: const InputDecoration(
+                      labelText: 'ASR SIMD kernel override (debug)',
+                      helperText: 'Cached per process; restart app after changing.',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'auto', child: Text('auto (default)')),
+                      DropdownMenuItem(value: 'f32', child: Text('f32 (reference fallback)')),
+                      DropdownMenuItem(value: 'scalar', child: Text('scalar')),
+                      DropdownMenuItem(value: 'neon', child: Text('neon')),
+                      DropdownMenuItem(value: 'dot', child: Text('dot (dotprod)')),
+                      DropdownMenuItem(value: 'i8mm', child: Text('i8mm')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) {
+                        controller.updateSettings(s.copyWith(tinyAsrKernel: v));
+                      }
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Dump tinyasr float32 input (debug)'),
+                    subtitle: const Text(
+                      'Writes exact float32 samples pushed to tinyasr_file_push to '
+                      'tinyasr_pushed_f32.raw. Never included in log export zips.',
+                    ),
+                    value: s.dumpTinyAsrInput,
+                    onChanged: (v) => controller.updateSettings(
+                      s.copyWith(dumpTinyAsrInput: v),
+                    ),
+                  ),
                 ],
-                onChanged: (v) {
-                  if (v != null) {
-                    controller.updateSettings(s.copyWith(tinyAsrKernel: v));
-                  }
-                },
-              ),
-              SwitchListTile(
-                title: const Text('Dump tinyasr float32 input (debug)'),
-                subtitle: const Text(
-                  'Writes exact float32 samples pushed to tinyasr_file_push to '
-                  'tinyasr_pushed_f32.raw. Never included in log export zips.',
-                ),
-                value: s.dumpTinyAsrInput,
-                onChanged: (v) => controller.updateSettings(
-                  s.copyWith(dumpTinyAsrInput: v),
-                ),
               ),
               const Divider(height: 28),
               const Text(

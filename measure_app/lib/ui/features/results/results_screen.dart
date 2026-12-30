@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../domain/diarization/attribution.dart';
@@ -159,6 +161,60 @@ class _ResultsScreenState extends State<ResultsScreen> {
     }
   }
 
+  String _formatRunHeader() {
+    final parsed = DateTime.tryParse(_run.createdAtIso)?.toLocal();
+    if (parsed != null) {
+      String two(int n) => n.toString().padLeft(2, '0');
+      return '${parsed.year}-${two(parsed.month)}-${two(parsed.day)} '
+          '${two(parsed.hour)}:${two(parsed.minute)} · ${formatDurationSec(_run.audioDurationSec)}';
+    }
+    return '${_run.runId} · ${formatDurationSec(_run.audioDurationSec)}';
+  }
+
+  Future<void> _confirmRerunAsr() async {
+    final c = widget.controller;
+    if (c.isProcessing || c.isRecording) return;
+    final s = c.settings;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Re-run ASR on this recording?'),
+        content: Text(
+          'Re-transcribes the stored audio with your current ASR settings and saves a new linked run:\n\n'
+          '• English fallback: ${s.englishFallback}\n'
+          '• Thresholds: ${s.fallbackMinWordsPerSec.toStringAsFixed(2)} w/s, ${s.fallbackMinWordRatio.toStringAsFixed(2)}×\n'
+          '• Beam: ${s.asrBeam}, Threads: ${s.asrThreads == 0 ? "auto" : s.asrThreads}\n\n'
+          'Speaker clusters and cached VAD segments are reused.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Re-run ASR'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      try {
+        final rerunFuture = c.rerunAsr(_run);
+        if (mounted) {
+          Navigator.of(context).pop();
+        }
+        await rerunFuture;
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Re-run ASR failed: $e')),
+          );
+        }
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -170,16 +226,16 @@ class _ResultsScreenState extends State<ResultsScreen> {
           child: Scaffold(
             appBar: AppBar(
               title: Text(
-                '${_run.sourceType == "recorded" ? "Recording" : "Import"} · ${formatDurationSec(_run.audioDurationSec)}',
+                _formatRunHeader(),
+                style: const TextStyle(fontSize: 16),
               ),
               actions: [
-                IconButton(
-                  tooltip: 'Stop playback',
-                  icon: const Icon(Icons.stop_circle_outlined),
-                  onPressed: widget.controller.activePlayId == null
-                      ? null
-                      : widget.controller.stopPlayback,
-                ),
+                if (widget.controller.activePlayId != null)
+                  IconButton(
+                    tooltip: 'Stop playback',
+                    icon: const Icon(Icons.stop_circle_outlined),
+                    onPressed: widget.controller.stopPlayback,
+                  ),
               ],
               bottom: const TabBar(
                 tabs: [
@@ -444,6 +500,32 @@ class _ResultsScreenState extends State<ResultsScreen> {
     );
   }
 
+  Widget _modelTagChip(String? tag) {
+    if (tag == null || tag.isEmpty) return const SizedBox.shrink();
+    final (bg, fg) = switch (tag) {
+      'EN' => (const Color(0xFFE3F2FD), const Color(0xFF0D47A1)),
+      'ML+EN' => (const Color(0xFFFFF3E0), const Color(0xFFE65100)),
+      _ => (const Color(0xFFE8F5E9), const Color(0xFF1B5E20)),
+    };
+    return Container(
+      margin: const EdgeInsets.only(left: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: fg.withValues(alpha: 0.4)),
+      ),
+      child: Text(
+        tag,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: fg,
+        ),
+      ),
+    );
+  }
+
   Widget _buildConversationList(List<TranscriptTurn> turns) {
     if (turns.isEmpty) {
       return Center(
@@ -507,6 +589,7 @@ class _ResultsScreenState extends State<ResultsScreen> {
                       formatTimestampMmSs(t.start),
                       style: const TextStyle(fontSize: 12, color: Colors.black54),
                     ),
+                    _modelTagChip(t.modelTag),
                     const Spacer(),
                     Icon(
                       isPlaying ? Icons.volume_up : Icons.play_arrow,
@@ -566,7 +649,13 @@ class _ResultsScreenState extends State<ResultsScreen> {
         formatTimestampMmSs(t.start),
         style: TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w600),
       ),
-      title: Text(t.text),
+      title: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(t.text),
+          _modelTagChip(t.modelTag),
+        ],
+      ),
       trailing: Icon(isPlaying ? Icons.stop : Icons.play_arrow, color: color, size: 18),
       onTap: () => widget.controller.playRange(
         wavPath: _run.playbackWavPath,
@@ -583,6 +672,11 @@ class _ResultsScreenState extends State<ResultsScreen> {
     final inp = _run.inputInfo;
     final channelStats = inp['channelStats'] as Map<String, dynamic>?;
     final cs = _run.clusteringStats;
+    final asr = _run.asrSummary;
+    final hasAudio = File(_run.playbackWavPath).existsSync();
+    final canRerun = hasAudio &&
+        !widget.controller.isProcessing &&
+        !widget.controller.isRecording;
 
     return ListView(
       padding: const EdgeInsets.all(14),
@@ -592,6 +686,11 @@ class _ResultsScreenState extends State<ResultsScreen> {
           runSpacing: 8,
           children: [
             FilledButton.icon(
+              icon: const Icon(Icons.replay),
+              label: const Text('Re-run ASR'),
+              onPressed: canRerun ? _confirmRerunAsr : null,
+            ),
+            FilledButton.tonalIcon(
               icon: const Icon(Icons.archive_outlined),
               label: const Text('Export logs zip'),
               onPressed: () => widget.controller.exportLogsZip(
@@ -614,7 +713,7 @@ class _ResultsScreenState extends State<ResultsScreen> {
             OutlinedButton.icon(
               icon: const Icon(Icons.audio_file),
               label: const Text('Share recording'),
-              onPressed: _confirmShareRecording,
+              onPressed: hasAudio ? _confirmShareRecording : null,
             ),
             if (widget.controller.hasFloatDump(_run.runId))
               OutlinedButton.icon(
@@ -661,6 +760,7 @@ class _ResultsScreenState extends State<ResultsScreen> {
         ),
         const Divider(),
         _kv('Run ID', _run.runId),
+        if (_run.parentRunId != null) _kv('Re-run of', _run.parentRunId!),
         _kv('Status', _run.status.name),
         if (_run.errorMessage != null) _kv('Error', _run.errorMessage!),
         _kv('App / Commit / Build', '${_run.appVersion} / ${_run.gitCommit} / ${_run.buildType}'),
@@ -681,6 +781,37 @@ class _ResultsScreenState extends State<ResultsScreen> {
                 'pre=${cs.clustersBeforeCleanup} post=${cs.clustersAfterCleanup} final=${cs.clustersFinal} '
                 'cap=${cs.capApplied} merges=${cs.forcedMerges}',
           ),
+        if (asr != null) ...[
+          const Divider(),
+          const Text('ASR English Fallback', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          _kv('Mode / Thresholds', '${asr.setting} · >=${asr.minWordsPerSec} w/s · >=${asr.minWordRatio}×'),
+          _kv(
+            'Segments',
+            'total=${asr.segmentCount} · ml=${asr.segmentsKeptMl} · en=${asr.segmentsKeptEn} · '
+                'fbRan=${asr.segmentsFallbackRan} · extra=${asr.extraAsrWallSec.toStringAsFixed(2)}s',
+          ),
+          for (final seg in asr.segments)
+            Text(
+              '#${seg.index} ${seg.start.toStringAsFixed(1)}–${seg.end.toStringAsFixed(1)}s (${seg.duration.toStringAsFixed(1)}s) '
+              'ml=${seg.mlWords}(${seg.mlWallSec.toStringAsFixed(2)}s) '
+              '${seg.enRan ? "en=${seg.enWords}(${seg.enWallSec?.toStringAsFixed(2)}s)" : "en=skip"} '
+              '→ ${seg.choice.toUpperCase()} (${seg.reason})',
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 10),
+            ),
+        ],
+        if (_run.modelMemory.isNotEmpty) ...[
+          const Divider(),
+          const Text('Model Memory Breakdown', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          for (final m in _run.modelMemory)
+            Text(
+              '${m.model.padRight(11)} ΔRSS=${formatKbMb(m.deltaRssKb)}  '
+              'after=${formatKbMb(m.rssAfterKb)}  HWM=${formatKbMb(m.hwmAfterKb)}  '
+              'freed=${formatKbMb(m.rssAfterFreeKb)}  load=${m.loadWallSec?.toStringAsFixed(2) ?? "?"}s',
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 10),
+            ),
+        ],
         const Divider(),
         const Text('Stage Timings', style: TextStyle(fontWeight: FontWeight.bold)),
         const SizedBox(height: 6),
