@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 
+import '../../domain/asr/asr_segmentation.dart';
 import '../../domain/diarization/attribution.dart';
 import '../../domain/models/app_settings.dart';
 import '../../domain/models/run_models.dart';
@@ -28,6 +29,8 @@ class RunStorage {
   File unitsMetaFile(String runId) => File(p.join(runDir(runId).path, 'units_meta.json'));
   File unitsEmbeddingsFile(String runId) =>
       File(p.join(runDir(runId).path, 'units_embeddings.bin'));
+  File vadSegmentsFile(String runId) =>
+      File(p.join(runDir(runId).path, 'vad_segments.json'));
   File recordedWavFile(String runId) => File(p.join(runDir(runId).path, 'recording.wav'));
   File decodedWavFile(String runId) =>
       File(p.join(runDir(runId).path, 'decoded_mono16k.wav'));
@@ -50,12 +53,19 @@ class RunStorage {
         '${three(now.millisecond)}';
   }
 
-  /// Finds the WAV file belonging to [runId] (stereo recording preferred).
-  String resolvePlaybackWav(String runId) {
+  /// Finds the WAV file belonging to [runId] (or [audioRunId] for Re-run ASR children).
+  String resolvePlaybackWav(String runId, {String? audioRunId}) {
     final rec = recordedWavFile(runId);
     if (rec.existsSync()) return rec.path;
     final dec = decodedWavFile(runId);
     if (dec.existsSync()) return dec.path;
+    if (audioRunId != null && audioRunId != runId) {
+      final parentRec = recordedWavFile(audioRunId);
+      if (parentRec.existsSync()) return parentRec.path;
+      final parentDec = decodedWavFile(audioRunId);
+      if (parentDec.existsSync()) return parentDec.path;
+      return parentRec.path;
+    }
     return rec.path;
   }
 
@@ -133,6 +143,28 @@ class RunStorage {
     return units;
   }
 
+  Future<void> saveVadSegments(String runId, List<VadSegmentRange> segments) async {
+    final dir = runDir(runId);
+    await dir.create(recursive: true);
+    await vadSegmentsFile(runId).writeAsString(
+      jsonEncode(segments.map((s) => s.toJson()).toList()),
+      flush: true,
+    );
+  }
+
+  Future<List<VadSegmentRange>?> loadVadSegments(String runId) async {
+    final f = vadSegmentsFile(runId);
+    if (!f.existsSync()) return null;
+    try {
+      final list = jsonDecode(await f.readAsString()) as List<dynamic>;
+      return list
+          .map((e) => VadSegmentRange.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> saveRawWords(String runId, List<AsrWord> words) async {
     final dir = runDir(runId);
     await dir.create(recursive: true);
@@ -167,12 +199,15 @@ class RunStorage {
       final runId = p.basename(dir.path);
       final resFile = resultFile(runId);
       final logFile = eventsFile(runId);
-      final wavPath = resolvePlaybackWav(runId);
+      var wavPath = resolvePlaybackWav(runId);
 
       RunResult? run;
       if (resFile.existsSync()) {
         try {
           final json = jsonDecode(await resFile.readAsString()) as Map<String, dynamic>;
+          final audioRunId =
+              json['audioRunId'] as String? ?? json['parentRunId'] as String?;
+          wavPath = resolvePlaybackWav(runId, audioRunId: audioRunId);
           run = RunResult.fromJson(
             json,
             audioPath: wavPath,

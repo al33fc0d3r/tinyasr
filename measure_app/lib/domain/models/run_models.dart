@@ -143,6 +143,173 @@ class ClusteringStats {
       );
 }
 
+class ModelMemoryEntry {
+  const ModelMemoryEntry({
+    required this.model,
+    required this.rssBeforeKb,
+    required this.rssAfterKb,
+    required this.deltaRssKb,
+    this.hwmAfterKb,
+    this.loadWallSec,
+    this.rssAfterFreeKb,
+  });
+
+  final String model;
+  final int? rssBeforeKb;
+  final int? rssAfterKb;
+  final int? deltaRssKb;
+  final int? hwmAfterKb;
+  final double? loadWallSec;
+  final int? rssAfterFreeKb;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'model': model,
+        if (rssBeforeKb != null) 'rssBeforeKb': rssBeforeKb,
+        if (rssAfterKb != null) 'rssAfterKb': rssAfterKb,
+        if (deltaRssKb != null) 'deltaRssKb': deltaRssKb,
+        if (hwmAfterKb != null) 'hwmAfterKb': hwmAfterKb,
+        if (loadWallSec != null)
+          'loadWallSec': double.parse(loadWallSec!.toStringAsFixed(4)),
+        if (rssAfterFreeKb != null) 'rssAfterFreeKb': rssAfterFreeKb,
+      };
+
+  factory ModelMemoryEntry.fromJson(Map<String, dynamic> json) =>
+      ModelMemoryEntry(
+        model: json['model'] as String? ?? 'unknown',
+        rssBeforeKb: (json['rssBeforeKb'] as num?)?.toInt(),
+        rssAfterKb: (json['rssAfterKb'] as num?)?.toInt(),
+        deltaRssKb: (json['deltaRssKb'] as num?)?.toInt(),
+        hwmAfterKb: (json['hwmAfterKb'] as num?)?.toInt(),
+        loadWallSec: (json['loadWallSec'] as num?)?.toDouble(),
+        rssAfterFreeKb: (json['rssAfterFreeKb'] as num?)?.toInt(),
+      );
+}
+
+class AsrSegmentLog {
+  const AsrSegmentLog({
+    required this.index,
+    required this.start,
+    required this.end,
+    required this.duration,
+    required this.paddedStart,
+    required this.paddedEnd,
+    required this.mlWords,
+    required this.mlWallSec,
+    required this.enRan,
+    this.enWords,
+    this.enWallSec,
+    required this.choice,
+    required this.reason,
+    required this.wordsKept,
+  });
+
+  final int index;
+  final double start;
+  final double end;
+  final double duration;
+  final double paddedStart;
+  final double paddedEnd;
+  final int mlWords;
+  final double mlWallSec;
+  final bool enRan;
+  final int? enWords;
+  final double? enWallSec;
+  final String choice;
+  final String reason;
+  final int wordsKept;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'index': index,
+        'start': double.parse(start.toStringAsFixed(3)),
+        'end': double.parse(end.toStringAsFixed(3)),
+        'duration': double.parse(duration.toStringAsFixed(3)),
+        'paddedStart': double.parse(paddedStart.toStringAsFixed(3)),
+        'paddedEnd': double.parse(paddedEnd.toStringAsFixed(3)),
+        'mlWords': mlWords,
+        'mlWallSec': double.parse(mlWallSec.toStringAsFixed(4)),
+        'enRan': enRan,
+        if (enWords != null) 'enWords': enWords,
+        if (enWallSec != null)
+          'enWallSec': double.parse(enWallSec!.toStringAsFixed(4)),
+        'choice': choice,
+        'reason': reason,
+        'wordsKept': wordsKept,
+      };
+
+  factory AsrSegmentLog.fromJson(Map<String, dynamic> json) => AsrSegmentLog(
+        index: (json['index'] as num?)?.toInt() ?? 0,
+        start: (json['start'] as num?)?.toDouble() ?? 0.0,
+        end: (json['end'] as num?)?.toDouble() ?? 0.0,
+        duration: (json['duration'] as num?)?.toDouble() ?? 0.0,
+        paddedStart: (json['paddedStart'] as num?)?.toDouble() ??
+            (json['start'] as num?)?.toDouble() ??
+            0.0,
+        paddedEnd: (json['paddedEnd'] as num?)?.toDouble() ??
+            (json['end'] as num?)?.toDouble() ??
+            0.0,
+        mlWords: (json['mlWords'] as num?)?.toInt() ?? 0,
+        mlWallSec: (json['mlWallSec'] as num?)?.toDouble() ?? 0.0,
+        enRan: json['enRan'] as bool? ?? false,
+        enWords: (json['enWords'] as num?)?.toInt(),
+        enWallSec: (json['enWallSec'] as num?)?.toDouble(),
+        choice: json['choice'] as String? ?? 'ml',
+        reason: json['reason'] as String? ?? 'ml_ok',
+        wordsKept: (json['wordsKept'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class AsrFallbackSummary {
+  const AsrFallbackSummary({
+    required this.setting,
+    required this.minWordsPerSec,
+    required this.minWordRatio,
+    required this.segmentCount,
+    required this.segmentsKeptMl,
+    required this.segmentsKeptEn,
+    required this.segmentsFallbackRan,
+    required this.extraAsrWallSec,
+    this.segments = const [],
+  });
+
+  final String setting;
+  final double minWordsPerSec;
+  final double minWordRatio;
+  final int segmentCount;
+  final int segmentsKeptMl;
+  final int segmentsKeptEn;
+  final int segmentsFallbackRan;
+  final double extraAsrWallSec;
+  final List<AsrSegmentLog> segments;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'englishFallbackSetting': setting,
+        'minWordsPerSec': minWordsPerSec,
+        'minWordRatio': minWordRatio,
+        'segmentCount': segmentCount,
+        'segmentsKeptMl': segmentsKeptMl,
+        'segmentsKeptEn': segmentsKeptEn,
+        'segmentsFallbackRan': segmentsFallbackRan,
+        'extraAsrWallSec': double.parse(extraAsrWallSec.toStringAsFixed(4)),
+        'segments': segments.map((s) => s.toJson()).toList(),
+      };
+
+  factory AsrFallbackSummary.fromJson(Map<String, dynamic> json) =>
+      AsrFallbackSummary(
+        setting: json['englishFallbackSetting'] as String? ?? 'auto',
+        minWordsPerSec: (json['minWordsPerSec'] as num?)?.toDouble() ?? 0.7,
+        minWordRatio: (json['minWordRatio'] as num?)?.toDouble() ?? 1.5,
+        segmentCount: (json['segmentCount'] as num?)?.toInt() ?? 0,
+        segmentsKeptMl: (json['segmentsKeptMl'] as num?)?.toInt() ?? 0,
+        segmentsKeptEn: (json['segmentsKeptEn'] as num?)?.toInt() ?? 0,
+        segmentsFallbackRan:
+            (json['segmentsFallbackRan'] as num?)?.toInt() ?? 0,
+        extraAsrWallSec: (json['extraAsrWallSec'] as num?)?.toDouble() ?? 0.0,
+        segments: (json['segments'] as List<dynamic>? ?? const [])
+            .map((e) => AsrSegmentLog.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
 class RunResult {
   const RunResult({
     required this.runId,
@@ -163,6 +330,7 @@ class RunResult {
     required this.totalRtf,
     required this.peakVmHwmKb,
     required this.memoryTimeline,
+    this.modelMemory = const [],
     this.batteryStartPct,
     this.batteryEndPct,
     this.thermalStart,
@@ -172,11 +340,14 @@ class RunResult {
     this.unitCount = 0,
     this.wordCount = 0,
     this.clusteringStats,
+    this.asrSummary,
     this.speakers = const [],
     this.segments = const [],
     this.words = const [],
     this.errorMessage,
     this.hasEmbeddingsCache = false,
+    this.parentRunId,
+    this.audioRunId,
   });
 
   final String runId;
@@ -197,6 +368,7 @@ class RunResult {
   final double totalRtf;
   final int? peakVmHwmKb;
   final List<MemorySample> memoryTimeline;
+  final List<ModelMemoryEntry> modelMemory;
   final int? batteryStartPct;
   final int? batteryEndPct;
   final String? thermalStart;
@@ -206,21 +378,31 @@ class RunResult {
   final int unitCount;
   final int wordCount;
   final ClusteringStats? clusteringStats;
+  final AsrFallbackSummary? asrSummary;
   final List<SpeakerInfo> speakers;
   final List<SpeakerSegment> segments;
   final List<AsrWord> words;
   final String? errorMessage;
   final bool hasEmbeddingsCache;
+  /// Immediate parent run ID when created via "Re-run ASR".
+  final String? parentRunId;
+  /// Run ID whose directory stores the original WAV audio (defaults to [runId]).
+  final String? audioRunId;
+
+  String get effectiveAudioRunId => audioRunId ?? runId;
 
   RunResult copyWith({
     RunStatus? status,
     AppSettings? settings,
     ClusteringStats? clusteringStats,
+    AsrFallbackSummary? asrSummary,
     List<SpeakerInfo>? speakers,
     List<SpeakerSegment>? segments,
     List<AsrWord>? words,
     String? errorMessage,
     bool? hasEmbeddingsCache,
+    String? parentRunId,
+    String? audioRunId,
   }) =>
       RunResult(
         runId: runId,
@@ -241,6 +423,7 @@ class RunResult {
         totalRtf: totalRtf,
         peakVmHwmKb: peakVmHwmKb,
         memoryTimeline: memoryTimeline,
+        modelMemory: modelMemory,
         batteryStartPct: batteryStartPct,
         batteryEndPct: batteryEndPct,
         thermalStart: thermalStart,
@@ -250,16 +433,21 @@ class RunResult {
         unitCount: unitCount,
         wordCount: wordCount,
         clusteringStats: clusteringStats ?? this.clusteringStats,
+        asrSummary: asrSummary ?? this.asrSummary,
         speakers: speakers ?? this.speakers,
         segments: segments ?? this.segments,
         words: words ?? this.words,
         errorMessage: errorMessage ?? this.errorMessage,
         hasEmbeddingsCache: hasEmbeddingsCache ?? this.hasEmbeddingsCache,
+        parentRunId: parentRunId ?? this.parentRunId,
+        audioRunId: audioRunId ?? this.audioRunId,
       );
 
   Map<String, dynamic> toJson({bool redactTranscript = false}) =>
       <String, dynamic>{
         'runId': runId,
+        if (parentRunId != null) 'parentRunId': parentRunId,
+        if (audioRunId != null) 'audioRunId': audioRunId,
         'createdAt': createdAtIso,
         'status': status.name,
         'sourceType': sourceType,
@@ -277,6 +465,8 @@ class RunResult {
         },
         'memory': <String, dynamic>{
           'peakVmHwmKb': peakVmHwmKb,
+          if (modelMemory.isNotEmpty)
+            'models': modelMemory.map((e) => e.toJson()).toList(),
           'timeline': memoryTimeline.map((e) => e.toJson()).toList(),
         },
         'battery': <String, dynamic>{
@@ -295,6 +485,7 @@ class RunResult {
           'speakers': speakers.length,
         },
         if (clusteringStats != null) 'clustering': clusteringStats!.toJson(),
+        if (asrSummary != null) 'asr': asrSummary!.toJson(),
         'speakers': speakers.map((e) => e.toJson()).toList(),
         'segments': segments.map((e) => e.toJson()).toList(),
         'words': words.map((e) => e.toJson(redactText: redactTranscript)).toList(),
@@ -319,6 +510,8 @@ class RunResult {
     );
     return RunResult(
       runId: json['runId'] as String,
+      parentRunId: json['parentRunId'] as String?,
+      audioRunId: json['audioRunId'] as String?,
       createdAtIso: json['createdAt'] as String? ?? '',
       status: status,
       sourceType: json['sourceType'] as String? ?? 'unknown',
@@ -339,6 +532,9 @@ class RunResult {
       totalWallSec: (timingsMap['totalWallSec'] as num?)?.toDouble() ?? 0.0,
       totalRtf: (timingsMap['totalRtf'] as num?)?.toDouble() ?? 0.0,
       peakVmHwmKb: (memMap['peakVmHwmKb'] as num?)?.toInt(),
+      modelMemory: (memMap['models'] as List<dynamic>? ?? const [])
+          .map((e) => ModelMemoryEntry.fromJson(e as Map<String, dynamic>))
+          .toList(),
       memoryTimeline: (memMap['timeline'] as List<dynamic>? ?? const [])
           .map((e) => MemorySample.fromJson(e as Map<String, dynamic>))
           .toList(),
@@ -352,6 +548,9 @@ class RunResult {
       wordCount: (countsMap['words'] as num?)?.toInt() ?? 0,
       clusteringStats: json['clustering'] is Map<String, dynamic>
           ? ClusteringStats.fromJson(json['clustering'] as Map<String, dynamic>)
+          : null,
+      asrSummary: json['asr'] is Map<String, dynamic>
+          ? AsrFallbackSummary.fromJson(json['asr'] as Map<String, dynamic>)
           : null,
       speakers: (json['speakers'] as List<dynamic>? ?? const [])
           .map((e) => SpeakerInfo.fromJson(e as Map<String, dynamic>))
@@ -372,10 +571,19 @@ class RunResult {
     final peakMb = peakVmHwmKb == null
         ? 'n/a'
         : '${(peakVmHwmKb! / 1024.0).toStringAsFixed(1)}MB';
-    return '$createdAtIso | run=$runId | src=$sourceType | dur=${audioDurationSec.toStringAsFixed(1)}s | '
+    final micSrc = inputInfo['actualSource'] ?? inputInfo['requestedSource'] ?? '-';
+    final fbPart = asrSummary == null
+        ? 'fb=${settings.englishFallback}'
+        : 'fb=${asrSummary!.setting} segs=${asrSummary!.segmentCount} '
+            'ml=${asrSummary!.segmentsKeptMl} en=${asrSummary!.segmentsKeptEn} '
+            'fbRan=${asrSummary!.segmentsFallbackRan} fbSec=${asrSummary!.extraAsrWallSec.toStringAsFixed(2)}s';
+    final parentPart = parentRunId == null ? '' : ' | parent=$parentRunId';
+    return '$createdAtIso | run=$runId$parentPart | ver=$appVersion | src=$sourceType mic=$micSrc | '
+        'dur=${audioDurationSec.toStringAsFixed(1)}s | '
         'beam=${settings.asrBeam} thr=${settings.asrThreads} vad=${settings.vadThreshold.toStringAsFixed(2)} '
         't=${settings.clusterThreshold.toStringAsFixed(2)} center=${settings.centering} '
         'maxK=${settings.maxK ?? "-"} asr=${settings.runAsr} spk=${settings.runSpeakers} | '
+        '$fbPart | words=$wordCount | '
         'wall=${totalWallSec.toStringAsFixed(2)}s | rtf=${totalRtf.toStringAsFixed(3)} | '
         'peak=$peakMb | speakers=${speakers.length} | status=${status.name}';
   }

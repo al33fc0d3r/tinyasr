@@ -17,9 +17,12 @@ class AppSettings {
     this.includeTranscriptInLogs = true,
     this.dumpTinyAsrInput = false,
     this.tinyAsrKernel = 'auto',
+    this.englishFallback = 'auto', // auto | off | always_both
+    this.fallbackMinWordsPerSec = 0.7,
+    this.fallbackMinWordRatio = 1.5,
   });
 
-  /// One of: `AUTO`, `UNPROCESSED`, `VOICE_RECOGNITION`, `MIC`, `CAMCORDER`.
+  /// One of: `AUTO`, `UNPROCESSED`, `VOICE_RECOGNITION`, `MIC`, `VOICE_COMMUNICATION`, `CAMCORDER`.
   final String audioSource;
   final bool stereo;
   final int asrBeam;
@@ -36,6 +39,12 @@ class AppSettings {
   final bool dumpTinyAsrInput;
   /// Optional `TINYASR_KERNEL` override (`auto`, `f32`, `scalar`, `neon`, `dot`, `i8mm`).
   final String tinyAsrKernel;
+  /// English fallback strategy for per-segment ASR: `auto`, `off`, or `always_both`.
+  final String englishFallback;
+  /// Minimum Malayalam words/sec required to skip running the English fallback in `auto` mode.
+  final double fallbackMinWordsPerSec;
+  /// Minimum `enWords / mlWords` ratio required to keep the English transcript over Malayalam.
+  final double fallbackMinWordRatio;
 
   /// Resolves `AUTO` based on device support reported by Android AudioManager.
   String resolveAudioSource({required bool unprocessedSupported}) {
@@ -60,6 +69,9 @@ class AppSettings {
     bool? includeTranscriptInLogs,
     bool? dumpTinyAsrInput,
     String? tinyAsrKernel,
+    String? englishFallback,
+    double? fallbackMinWordsPerSec,
+    double? fallbackMinWordRatio,
   }) {
     return AppSettings(
       audioSource: audioSource ?? this.audioSource,
@@ -76,6 +88,10 @@ class AppSettings {
           includeTranscriptInLogs ?? this.includeTranscriptInLogs,
       dumpTinyAsrInput: dumpTinyAsrInput ?? this.dumpTinyAsrInput,
       tinyAsrKernel: tinyAsrKernel ?? this.tinyAsrKernel,
+      englishFallback: englishFallback ?? this.englishFallback,
+      fallbackMinWordsPerSec:
+          fallbackMinWordsPerSec ?? this.fallbackMinWordsPerSec,
+      fallbackMinWordRatio: fallbackMinWordRatio ?? this.fallbackMinWordRatio,
     );
   }
 
@@ -93,9 +109,15 @@ class AppSettings {
         'includeTranscriptInLogs': includeTranscriptInLogs,
         'dumpTinyAsrInput': dumpTinyAsrInput,
         'tinyAsrKernel': tinyAsrKernel,
+        'englishFallback': englishFallback,
+        'fallbackMinWordsPerSec': fallbackMinWordsPerSec,
+        'fallbackMinWordRatio': fallbackMinWordRatio,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
+    final fb = json['englishFallback'] as String? ?? 'auto';
+    final normalizedFb =
+        (fb == 'off' || fb == 'always_both' || fb == 'auto') ? fb : 'auto';
     return AppSettings(
       audioSource: json['audioSource'] as String? ?? 'AUTO',
       stereo: json['stereo'] as bool? ?? true,
@@ -111,6 +133,11 @@ class AppSettings {
           json['includeTranscriptInLogs'] as bool? ?? true,
       dumpTinyAsrInput: json['dumpTinyAsrInput'] as bool? ?? false,
       tinyAsrKernel: json['tinyAsrKernel'] as String? ?? 'auto',
+      englishFallback: normalizedFb,
+      fallbackMinWordsPerSec:
+          (json['fallbackMinWordsPerSec'] as num?)?.toDouble() ?? 0.7,
+      fallbackMinWordRatio:
+          (json['fallbackMinWordRatio'] as num?)?.toDouble() ?? 1.5,
     );
   }
 

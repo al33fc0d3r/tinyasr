@@ -63,6 +63,19 @@ List<TranscriptTurn> buildTranscriptTurns(
   var curStart = words.first.start;
   var curEnd = words.first.end;
   final curBuf = StringBuffer(words.first.text);
+  final curLangs = <String>{
+    if (words.first.lang != null) words.first.lang!.toLowerCase(),
+  };
+
+  String? resolveModelTag(Set<String> langs) {
+    final hasMl = langs.contains('ml');
+    final hasEn = langs.contains('en');
+    if (hasMl && hasEn) return 'ML+EN';
+    if (hasMl) return 'ML';
+    if (hasEn) return 'EN';
+    if (langs.isEmpty) return null;
+    return langs.map((l) => l.toUpperCase()).join('+');
+  }
 
   void flush() {
     final text = curBuf.toString().trim();
@@ -76,6 +89,7 @@ List<TranscriptTurn> buildTranscriptTurns(
         start: curStart,
         end: curEnd,
         text: text,
+        modelTag: resolveModelTag(curLangs),
       ),
     );
   }
@@ -92,12 +106,15 @@ List<TranscriptTurn> buildTranscriptTurns(
       curBuf
         ..clear()
         ..write(w.text);
+      curLangs.clear();
+      if (w.lang != null) curLangs.add(w.lang!.toLowerCase());
     } else {
       if (!w.join && curBuf.isNotEmpty) {
         curBuf.write(' ');
       }
       curBuf.write(w.text);
       if (w.end > curEnd) curEnd = w.end;
+      if (w.lang != null) curLangs.add(w.lang!.toLowerCase());
     }
   }
   flush();

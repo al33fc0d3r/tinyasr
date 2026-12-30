@@ -7,6 +7,7 @@ class AsrWord {
     required this.end,
     this.join = false,
     this.speaker,
+    this.lang,
   });
 
   final String text;
@@ -14,13 +15,16 @@ class AsrWord {
   final double end;
   final bool join;
   final int? speaker;
+  /// Model language code that produced this word (`'ml'` or `'en'`), if known.
+  final String? lang;
 
-  AsrWord copyWith({int? speaker}) => AsrWord(
+  AsrWord copyWith({int? speaker, String? lang}) => AsrWord(
         text: text,
         start: start,
         end: end,
         join: join,
         speaker: speaker ?? this.speaker,
+        lang: lang ?? this.lang,
       );
 
   Map<String, dynamic> toJson({bool redactText = false}) => <String, dynamic>{
@@ -29,6 +33,7 @@ class AsrWord {
         'end': double.parse(end.toStringAsFixed(3)),
         if (join) 'join': true,
         if (speaker != null) 'speaker': speaker,
+        if (lang != null) 'lang': lang,
       };
 
   factory AsrWord.fromJson(Map<String, dynamic> json) {
@@ -44,6 +49,7 @@ class AsrWord {
       end: endVal.toDouble(),
       join: json['join'] as bool? ?? false,
       speaker: (json['speaker'] as num?)?.toInt(),
+      lang: json['lang'] as String?,
     );
   }
 }
@@ -202,6 +208,7 @@ class TranscriptTurn {
     required this.start,
     required this.end,
     required this.text,
+    this.modelTag,
   });
 
   final int speaker;
@@ -209,4 +216,6 @@ class TranscriptTurn {
   final double start;
   final double end;
   final String text;
+  /// `'ML'`, `'EN'`, or `'ML+EN'` when word model origins are known.
+  final String? modelTag;
 }
