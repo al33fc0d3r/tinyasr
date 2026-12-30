@@ -1,7 +1,7 @@
 name: measure_app
 description: "On-device ASR (tinyasr) and speaker diarization (sherpa_onnx CAM++) measurement tool."
 publish_to: 'none'
-version: 0.3.0+3
+version: 0.4.0+4
 
 environment:
   sdk: ^3.14.0

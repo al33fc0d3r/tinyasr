@@ -203,7 +203,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         Text(
                           'Source: $effectiveSource (${s.stereo ? "stereo" : "mono"}) · '
                           'beam=${s.asrBeam} · thr=${s.asrThreads == 0 ? "auto" : s.asrThreads} · '
-                          'VAD=${s.vadThreshold.toStringAsFixed(2)} · t=${s.clusterThreshold.toStringAsFixed(2)}',
+                          'VAD=${s.vadThreshold.toStringAsFixed(2)} · '
+                          '${s.clusteringMethod == "spectral" ? "cl=spectral(${s.exactSpeakers ?? "auto"})" : "cl=legacy(t=${s.clusterThreshold.toStringAsFixed(2)})"}',
                           style: const TextStyle(fontSize: 12, color: Colors.black87),
                         ),
                         const SizedBox(height: 10),
@@ -327,6 +328,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final fbTag = run.asrSummary != null
         ? ' · fb:${run.asrSummary!.setting}(ml=${run.asrSummary!.segmentsKeptMl}/en=${run.asrSummary!.segmentsKeptEn})'
         : '';
+    final memTag = run.maxVmRssKb != null
+        ? 'hwm ${formatKbMb(run.peakVmHwmKb)} · rss ${formatKbMb(run.maxVmRssKb)}'
+        : 'peak ${formatKbMb(run.peakVmHwmKb)}';
 
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 4),
@@ -342,7 +346,7 @@ class _HomeScreenState extends State<HomeScreen> {
         subtitle: Text(
           '${run.status.name.toUpperCase()} · $micSource · ${run.speakers.length} spk · '
           '${run.wordCount} words$fbTag · RTF ${run.totalRtf.toStringAsFixed(2)} · '
-          'peak ${formatKbMb(run.peakVmHwmKb)}',
+          '$memTag',
           style: const TextStyle(fontSize: 11),
         ),
         trailing: IconButton(

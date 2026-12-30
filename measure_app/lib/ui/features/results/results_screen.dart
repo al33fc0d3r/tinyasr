@@ -26,6 +26,8 @@ class _ResultsScreenState extends State<ResultsScreen> {
   late RunResult _run;
   int? _speakerFilter;
   bool _bySpeakerView = false;
+  late String _clusteringMethod;
+  int? _exactSpeakers;
   late double _threshold;
   late bool _centering;
   late TextEditingController _maxKController;
@@ -36,6 +38,11 @@ class _ResultsScreenState extends State<ResultsScreen> {
   void initState() {
     super.initState();
     _run = widget.initialRun;
+    final hasWinCache = widget.controller.hasWindowEmbeddingsCache(_run);
+    final rawMethod = _run.clusteringStats?.method ?? _run.settings.clusteringMethod;
+    _clusteringMethod =
+        (rawMethod == 'spectral' && hasWinCache) ? 'spectral' : 'legacy';
+    _exactSpeakers = _run.settings.exactSpeakers;
     _threshold = _run.settings.clusterThreshold.clamp(0.25, 1.00);
     _centering = _run.settings.centering;
     _maxKController = TextEditingController(
@@ -58,15 +65,33 @@ class _ResultsScreenState extends State<ResultsScreen> {
   }
 
   Future<void> _applyRecluster({
+    String? clusteringMethod,
+    int? exactSpeakers,
+    bool updateExactSpeakers = false,
     double? threshold,
     bool? centering,
     bool updateMaxK = false,
   }) async {
     if (!_run.hasEmbeddingsCache || _reclustering) return;
+    final nextMethod = clusteringMethod ?? _clusteringMethod;
+    if (nextMethod == 'spectral' &&
+        !widget.controller.hasWindowEmbeddingsCache(_run)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Raw window embeddings are not cached for this older run; staying on legacy clustering.',
+          ),
+        ),
+      );
+      return;
+    }
+    final nextExact = updateExactSpeakers ? exactSpeakers : _exactSpeakers;
     final nextT = threshold ?? _threshold;
     final nextCenter = centering ?? _centering;
     final nextMaxK = updateMaxK ? _parsedMaxK() : _run.settings.maxK;
     setState(() {
+      _clusteringMethod = nextMethod;
+      _exactSpeakers = nextExact;
       _threshold = nextT;
       _centering = nextCenter;
       _reclustering = true;
@@ -74,6 +99,8 @@ class _ResultsScreenState extends State<ResultsScreen> {
     try {
       final updated = await widget.controller.reclusterRun(
         _run,
+        clusteringMethod: nextMethod,
+        exactSpeakers: nextExact,
         threshold: nextT,
         centering: nextCenter,
         maxK: nextMaxK,
@@ -81,6 +108,8 @@ class _ResultsScreenState extends State<ResultsScreen> {
       if (mounted) {
         setState(() {
           _run = updated;
+          _clusteringMethod =
+              updated.clusteringStats?.method ?? nextMethod;
           if (_speakerFilter != null &&
               !updated.speakers.any((s) => s.id == _speakerFilter)) {
             _speakerFilter = null;
@@ -328,6 +357,9 @@ class _ResultsScreenState extends State<ResultsScreen> {
 
   Widget _buildReclusterControls() {
     final stats = _run.clusteringStats;
+    final hasWinCache = widget.controller.hasWindowEmbeddingsCache(_run);
+    final isExact = _exactSpeakers != null;
+
     return Card(
       margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
       child: Padding(
@@ -335,64 +367,175 @@ class _ResultsScreenState extends State<ResultsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
               children: [
-                Text(
-                  't = ${_threshold.toStringAsFixed(2)}  (${_run.speakers.length} speakers)',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '${_run.speakers.length} speaker${_run.speakers.length == 1 ? "" : "s"}',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    if (_reclustering) ...[
+                      const SizedBox(width: 8),
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    ],
+                  ],
                 ),
-                const Spacer(),
-                const Text('Center'),
-                Switch(
-                  value: _centering,
-                  onChanged: (v) => _applyRecluster(centering: v),
+                SegmentedButton<String>(
+                  style: const ButtonStyle(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  segments: [
+                    ButtonSegment(
+                      value: 'spectral',
+                      label: const Text('Auto (spectral)', style: TextStyle(fontSize: 11)),
+                      enabled: hasWinCache,
+                    ),
+                    const ButtonSegment(
+                      value: 'legacy',
+                      label: Text('Legacy', style: TextStyle(fontSize: 11)),
+                    ),
+                  ],
+                  selected: {_clusteringMethod},
+                  onSelectionChanged: _reclustering
+                      ? null
+                      : (sel) => _applyRecluster(clusteringMethod: sel.first),
                 ),
               ],
             ),
-            Slider(
-              min: 0.25,
-              max: 1.00,
-              divisions: 15,
-              value: _threshold.clamp(0.25, 1.00),
-              label: _threshold.toStringAsFixed(2),
-              onChanged: (v) {
-                setState(() => _threshold = double.parse(v.toStringAsFixed(2)));
-              },
-              onChangeEnd: (v) => _applyRecluster(
-                threshold: double.parse(v.toStringAsFixed(2)),
-              ),
-            ),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _maxKController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Max speakers (optional)',
-                      isDense: true,
-                      border: OutlineInputBorder(),
+            const SizedBox(height: 8),
+            if (_clusteringMethod == 'spectral') ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text('Speakers:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  SegmentedButton<bool>(
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
-                    onSubmitted: (_) => _applyRecluster(updateMaxK: true),
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Auto', style: TextStyle(fontSize: 12))),
+                      ButtonSegment(value: true, label: Text('Exact N', style: TextStyle(fontSize: 12))),
+                    ],
+                    selected: {isExact},
+                    onSelectionChanged: _reclustering
+                        ? null
+                        : (sel) {
+                            final wantExact = sel.first;
+                            _applyRecluster(
+                              exactSpeakers: wantExact
+                                  ? (_exactSpeakers ?? _run.speakers.length.clamp(1, 16))
+                                  : null,
+                              updateExactSpeakers: true,
+                            );
+                          },
+                  ),
+                  if (isExact)
+                    DropdownButton<int>(
+                      isDense: true,
+                      value: _exactSpeakers!.clamp(1, 16),
+                      items: [
+                        for (var k = 1; k <= 16; k++)
+                          DropdownMenuItem(value: k, child: Text('$k')),
+                      ],
+                      onChanged: _reclustering
+                          ? null
+                          : (v) {
+                              if (v != null) {
+                                _applyRecluster(
+                                  exactSpeakers: v,
+                                  updateExactSpeakers: true,
+                                );
+                              }
+                            },
+                    ),
+                ],
+              ),
+              if (stats != null && stats.method == 'spectral')
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    'win=${stats.totalWindows} sampled=${stats.sampledWindows}'
+                    '${stats.samplingStep > 1 ? " (step ${stats.samplingStep})" : ""}'
+                    ' · p=${stats.chosenP ?? "-"} · k=${stats.kBeforeMergeGuard ?? "-"}→${stats.kAfterMergeGuard ?? stats.clustersFinal}'
+                    '${stats.merges.isNotEmpty ? " (${stats.merges.length} guard merge)" : ""}'
+                    ' · ${stats.wallSec.toStringAsFixed(2)}s',
+                    style: const TextStyle(fontSize: 11, color: Colors.black54),
                   ),
                 ),
-                const SizedBox(width: 8),
-                FilledButton.tonal(
-                  onPressed: _reclustering
-                      ? null
-                      : () => _applyRecluster(updateMaxK: true),
-                  child: const Text('Apply'),
-                ),
-              ],
-            ),
-            if (stats != null && stats.capApplied)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  'Cap applied: ${stats.forcedMerges} forced merge(s).',
-                  style: const TextStyle(fontSize: 12, color: Colors.deepOrange),
+            ] else ...[
+              Row(
+                children: [
+                  Text(
+                    't = ${_threshold.toStringAsFixed(2)}',
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                  ),
+                  const Spacer(),
+                  const Text('Center', style: TextStyle(fontSize: 12)),
+                  Switch(
+                    value: _centering,
+                    onChanged: (v) => _applyRecluster(centering: v),
+                  ),
+                ],
+              ),
+              Slider(
+                min: 0.25,
+                max: 1.00,
+                divisions: 15,
+                value: _threshold.clamp(0.25, 1.00),
+                label: _threshold.toStringAsFixed(2),
+                onChanged: (v) {
+                  setState(() => _threshold = double.parse(v.toStringAsFixed(2)));
+                },
+                onChangeEnd: (v) => _applyRecluster(
+                  threshold: double.parse(v.toStringAsFixed(2)),
                 ),
               ),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _maxKController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Max speakers (legacy optional)',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                      onSubmitted: (_) => _applyRecluster(updateMaxK: true),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    onPressed: _reclustering
+                        ? null
+                        : () => _applyRecluster(updateMaxK: true),
+                    child: const Text('Apply'),
+                  ),
+                ],
+              ),
+              if (stats != null && stats.capApplied)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    'Cap applied: ${stats.forcedMerges} forced merge(s).',
+                    style: const TextStyle(fontSize: 12, color: Colors.deepOrange),
+                  ),
+                ),
+            ],
           ],
         ),
       ),
@@ -767,17 +910,36 @@ class _ResultsScreenState extends State<ResultsScreen> {
         _kv('Audio duration', '${_run.audioDurationSec.toStringAsFixed(2)} s'),
         _kv('Total wall time', '${_run.totalWallSec.toStringAsFixed(2)} s'),
         _kv('Total RTF', _run.totalRtf.toStringAsFixed(3)),
-        _kv('Peak VmHWM', formatKbMb(_run.peakVmHwmKb)),
+        _kv('Peak VmHWM', '${formatKbMb(_run.peakVmHwmKb)} (reset=${_run.hwmResetOk ?? "n/a"})'),
+        _kv('Max VmRSS', formatKbMb(_run.maxVmRssKb)),
         _kv('Battery', '${_run.batteryStartPct ?? "?"}% → ${_run.batteryEndPct ?? "?"}%'),
         _kv('Thermal', '${_run.thermalStart ?? "?"} → ${_run.thermalEnd ?? "?"}'),
         _kv(
           'Counts',
           'VAD=${_run.vadSegmentCount}  win=${_run.windowCount}  units=${_run.unitCount}  words=${_run.wordCount}  spk=${_run.speakers.length}',
         ),
-        if (cs != null)
+        if (cs != null && cs.method == 'spectral') ...[
           _kv(
             'Clustering',
-            't=${cs.threshold.toStringAsFixed(2)} center=${cs.centering} maxK=${cs.maxK ?? "-"} '
+            'spectral · exact=${cs.exactSpeakers ?? "auto"} · '
+                'win=${cs.totalWindows} sampled=${cs.sampledWindows} (step=${cs.samplingStep})',
+          ),
+          _kv(
+            'Spectral stats',
+            'p=${cs.chosenP ?? "-"} · kmax=${cs.kmax ?? "-"} · '
+                'k=${cs.kBeforeMergeGuard ?? "-"}→${cs.kAfterMergeGuard ?? cs.clustersFinal} · '
+                'merges=${cs.merges.length} · mem=${formatKbMb(cs.extraMemoryKb)} · '
+                'wall=${cs.wallSec.toStringAsFixed(2)}s',
+          ),
+          for (final m in cs.merges)
+            Text(
+              '  guard merge: (${m.clusterA}, ${m.clusterB}) cos=${m.similarity.toStringAsFixed(4)}',
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 10),
+            ),
+        ] else if (cs != null)
+          _kv(
+            'Clustering',
+            'legacy · t=${cs.threshold.toStringAsFixed(2)} center=${cs.centering} maxK=${cs.maxK ?? "-"} '
                 'pre=${cs.clustersBeforeCleanup} post=${cs.clustersAfterCleanup} final=${cs.clustersFinal} '
                 'cap=${cs.capApplied} merges=${cs.forcedMerges}',
           ),
@@ -785,7 +947,10 @@ class _ResultsScreenState extends State<ResultsScreen> {
           const Divider(),
           const Text('ASR English Fallback', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
-          _kv('Mode / Thresholds', '${asr.setting} · >=${asr.minWordsPerSec} w/s · >=${asr.minWordRatio}×'),
+          _kv(
+            'Mode / EN loaded',
+            '${asr.setting} · enLoaded=${asr.enModelLoaded} · >=${asr.minWordsPerSec} w/s · >=${asr.minWordRatio}×',
+          ),
           _kv(
             'Segments',
             'total=${asr.segmentCount} · ml=${asr.segmentsKeptMl} · en=${asr.segmentsKeptEn} · '

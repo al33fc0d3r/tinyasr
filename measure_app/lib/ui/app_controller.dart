@@ -16,11 +16,14 @@ import '../data/services/wav_reader.dart';
 import '../domain/asr/asr_segmentation.dart';
 import '../domain/diarization/attribution.dart';
 import '../domain/diarization/clustering.dart';
+import '../domain/diarization/spectral_clustering.dart';
+import '../domain/diarization/unit_builder.dart';
 import '../domain/models/app_settings.dart';
 import '../domain/models/run_models.dart';
 import '../domain/models/transcript_models.dart';
+import '../data/services/tinyasr_runner.dart';
 
-const String kAppVersion = '0.3.0+3';
+const String kAppVersion = '0.4.0+4';
 const String kGitCommit = String.fromEnvironment('GIT_COMMIT', defaultValue: 'dev');
 const String kBuildType = kReleaseMode
     ? 'release'
@@ -71,6 +74,7 @@ class AppController extends ChangeNotifier {
   RunLogger? _activeRunLogger;
   final Stopwatch _runClock = Stopwatch();
   final List<MemorySample> _activeMemoryTimeline = [];
+  int? _maxSampledVmRssKb;
   String _lastStageSeen = '';
   int? _stageStartBattery;
   String? _stageStartThermal;
@@ -357,6 +361,13 @@ class AppController extends ChangeNotifier {
       text: 'Decoding $displayName...',
     );
 
+    final (resetOk, resetErr) = resetProcVmHwm();
+    logger.log('clear_refs', fields: {
+      'ok': resetOk,
+      'scope': 'import_start',
+      'error': ?resetErr,
+    });
+
     final startTelemetry = await _safeTelemetry();
     final outWav = _storage!.decodedWavFile(runId);
     final decodeSw = Stopwatch()..start();
@@ -423,6 +434,8 @@ class AppController extends ChangeNotifier {
       audioDurationSec: durSec,
       decodeWallSec: decodeWall,
       decodeVmHwmKb: (endDecodeTel['vmHwmKb'] as num?)?.toInt(),
+      hwmResetDone: true,
+      hwmResetOk: resetOk,
       inputInfo: inputInfo,
       logger: logger,
     );
@@ -437,9 +450,12 @@ class AppController extends ChangeNotifier {
     required Map<String, dynamic> inputInfo,
     required RunLogger logger,
     int? decodeVmHwmKb,
+    bool hwmResetDone = false,
+    bool? hwmResetOk,
     String? parentRunId,
     String? audioRunId,
     List<VadSegmentRange>? cachedVadSegments,
+    List<WindowEmbedding>? cachedWindows,
     List<SpeakerUnit>? cachedUnits,
     List<SpeakerSegment>? cachedSpeakerSegments,
     List<SpeakerInfo>? cachedSpeakers,
@@ -453,11 +469,23 @@ class AppController extends ChangeNotifier {
         : settings.copyWith(runAsr: true);
     _activeRunLogger = logger;
     _activeMemoryTimeline.clear();
+    _maxSampledVmRssKb = null;
     _lastStageSeen = '';
     _stageStartBattery = null;
     _stageStartThermal = null;
     if (decodeWallSec == 0.0) {
       _stageEnvMetrics.clear();
+    }
+
+    var effectiveHwmResetOk = hwmResetOk;
+    if (!hwmResetDone) {
+      final (ok, err) = resetProcVmHwm();
+      effectiveHwmResetOk = ok;
+      logger.log('clear_refs', fields: {
+        'ok': ok,
+        'scope': 'run_start',
+        'error': ?err,
+      });
     }
 
     isProcessing = true;
@@ -479,6 +507,10 @@ class AppController extends ChangeNotifier {
     );
 
     final startTel = await _safeTelemetry();
+    final startRss = (startTel['vmRssKb'] as num?)?.toInt();
+    if (startRss != null) {
+      _maxSampledVmRssKb = startRss;
+    }
     final batteryStart = (startTel['batteryPct'] as num?)?.toInt();
     final thermalStart = startTel['thermalStatusName'] as String?;
 
@@ -503,6 +535,8 @@ class AppController extends ChangeNotifier {
       totalWallSec: 0,
       totalRtf: 0,
       peakVmHwmKb: (startTel['vmHwmKb'] as num?)?.toInt(),
+      maxVmRssKb: _maxSampledVmRssKb,
+      hwmResetOk: effectiveHwmResetOk,
       memoryTimeline: const [],
       batteryStartPct: batteryStart,
       thermalStart: thermalStart,
@@ -521,6 +555,9 @@ class AppController extends ChangeNotifier {
       final hwm = (tel['vmHwmKb'] as num?)?.toInt();
       if (rss != null) {
         liveVmRssKb = rss;
+        if (_maxSampledVmRssKb == null || rss > _maxSampledVmRssKb!) {
+          _maxSampledVmRssKb = rss;
+        }
         final sample = MemorySample(
           elapsedSec: _runClock.elapsedMicroseconds / 1e6,
           vmRssKb: rss,
@@ -565,6 +602,8 @@ class AppController extends ChangeNotifier {
           audioDurationSec: effectiveDuration,
           decodeWallSec: decodeWallSec,
           decodeVmHwmKb: decodeVmHwmKb,
+          hwmResetDone: true,
+          hwmResetOk: effectiveHwmResetOk,
           appVersion: kAppVersion,
           gitCommit: kGitCommit,
           buildType: kBuildType,
@@ -609,6 +648,17 @@ class AppController extends ChangeNotifier {
         await _recordStageTransition('');
       }
       final endTel = await _safeTelemetry();
+      final endRss = (endTel['vmRssKb'] as num?)?.toInt();
+      if (endRss != null &&
+          (_maxSampledVmRssKb == null || endRss > _maxSampledVmRssKb!)) {
+        _maxSampledVmRssKb = endRss;
+      }
+      int? combinedMaxRssKb = _maxSampledVmRssKb;
+      if (outcome.maxVmRssKb != null &&
+          (combinedMaxRssKb == null ||
+              outcome.maxVmRssKb! > combinedMaxRssKb)) {
+        combinedMaxRssKb = outcome.maxVmRssKb;
+      }
       final batteryEnd = (endTel['batteryPct'] as num?)?.toInt();
       final thermalEnd = endTel['thermalStatusName'] as String?;
 
@@ -627,6 +677,12 @@ class AppController extends ChangeNotifier {
         );
       }).toList();
 
+      final windowsToSave = outcome.windowEmbeddings.isNotEmpty
+          ? outcome.windowEmbeddings
+          : (cachedWindows ?? const []);
+      if (windowsToSave.isNotEmpty) {
+        await _storage!.saveWindowsCache(runId, windowsToSave);
+      }
       final unitsToSave =
           outcome.units.isNotEmpty ? outcome.units : (cachedUnits ?? const []);
       if (unitsToSave.isNotEmpty) {
@@ -660,6 +716,8 @@ class AppController extends ChangeNotifier {
         totalWallSec: outcome.totalWallSec,
         totalRtf: outcome.totalRtf,
         peakVmHwmKb: outcome.peakVmHwmKb ?? (endTel['vmHwmKb'] as num?)?.toInt(),
+        maxVmRssKb: combinedMaxRssKb,
+        hwmResetOk: outcome.hwmResetOk ?? effectiveHwmResetOk,
         memoryTimeline: List<MemorySample>.from(_activeMemoryTimeline),
         modelMemory: outcome.modelMemory,
         batteryStartPct: batteryStart,
@@ -676,7 +734,7 @@ class AppController extends ChangeNotifier {
         segments: outcome.clustering?.segments ?? const [],
         words: outcome.words,
         errorMessage: outcome.errorMessage,
-        hasEmbeddingsCache: unitsToSave.isNotEmpty,
+        hasEmbeddingsCache: windowsToSave.isNotEmpty || unitsToSave.isNotEmpty,
       );
 
       await _storage!.saveRunResult(finalResult);
@@ -686,6 +744,8 @@ class AppController extends ChangeNotifier {
         'totalWallSec': finalResult.totalWallSec,
         'totalRtf': finalResult.totalRtf,
         'peakVmHwmKb': finalResult.peakVmHwmKb,
+        'maxVmRssKb': finalResult.maxVmRssKb,
+        'hwmResetOk': finalResult.hwmResetOk,
         'speakers': finalResult.speakers.length,
         'words': finalResult.wordCount,
         if (finalResult.asrSummary != null)
@@ -755,6 +815,8 @@ class AppController extends ChangeNotifier {
 
     final cachedVad = await _storage!.loadVadSegments(original.runId) ??
         await _storage!.loadVadSegments(audioRunId);
+    final cachedWindows = await _storage!.loadWindowsCache(original.runId) ??
+        await _storage!.loadWindowsCache(audioRunId);
     final cachedUnits = await _storage!.loadUnitsCache(original.runId) ??
         await _storage!.loadUnitsCache(audioRunId);
 
@@ -769,6 +831,7 @@ class AppController extends ChangeNotifier {
       'parentRunId': original.runId,
       'audioRunId': audioRunId,
       'reusedVadSegments': cachedVad?.length ?? 0,
+      'reusedWindows': cachedWindows?.length ?? 0,
       'reusedSpeakers': hasSpeakers ? original.speakers.length : 0,
       'englishFallback': settings.englishFallback,
       'asrBeam': settings.asrBeam,
@@ -790,6 +853,7 @@ class AppController extends ChangeNotifier {
       parentRunId: original.runId,
       audioRunId: audioRunId,
       cachedVadSegments: cachedVad,
+      cachedWindows: cachedWindows,
       cachedUnits: cachedUnits,
       cachedSpeakerSegments: hasSpeakers ? original.segments : null,
       cachedSpeakers: hasSpeakers ? original.speakers : null,
@@ -828,31 +892,81 @@ class AppController extends ChangeNotifier {
     });
   }
 
-  /// Instant (< 1 s) re-clustering from cached embeddings on disk.
+  /// Checks whether raw VAD window embeddings exist for [run] (required for spectral re-clustering).
+  bool hasWindowEmbeddingsCache(RunResult run) {
+    if (_storage == null) return false;
+    return _storage!.hasWindowsCache(run.runId) ||
+        _storage!.hasWindowsCache(run.effectiveAudioRunId);
+  }
+
+  /// Instant re-clustering from cached embeddings on disk (spectral or legacy).
   Future<RunResult> reclusterRun(
     RunResult run, {
+    String clusteringMethod = 'spectral',
+    int? exactSpeakers,
     required double threshold,
     required bool centering,
     required int? maxK,
   }) async {
     if (_storage == null) return run;
-    final units = await _storage!.loadUnitsCache(run.runId);
-    if (units == null) return run;
+    final audioRunId = run.effectiveAudioRunId;
     final rawWords = run.words.isNotEmpty
         ? run.words
         : await _storage!.loadRawWords(run.runId);
 
-    final clustering = clusterUnits(
-      units,
-      threshold: threshold,
-      centering: centering,
-      maxK: maxK,
-    );
-    final reattributedWords = rawWords.isNotEmpty && clustering.segments.isNotEmpty
-        ? attributeWordsToSpeakers(rawWords, clustering.segments)
-        : rawWords;
+    final useSpectral = clusteringMethod != 'legacy';
+    ClusteringOutput clustering;
+    String effectiveMethod;
+
+    if (useSpectral) {
+      final windows = await _storage!.loadWindowsCache(run.runId) ??
+          await _storage!.loadWindowsCache(audioRunId);
+      if (windows != null) {
+        clustering = clusterWindowsSpectral(
+          windows,
+          exactSpeakers: exactSpeakers,
+        );
+        effectiveMethod = 'spectral';
+      } else {
+        // Older v0.1-v0.3 runs only persisted averaged unit embeddings.
+        final units = await _storage!.loadUnitsCache(run.runId) ??
+            await _storage!.loadUnitsCache(audioRunId);
+        if (units == null) return run;
+        clustering = clusterUnits(
+          units,
+          threshold: threshold,
+          centering: centering,
+          maxK: maxK,
+        );
+        effectiveMethod = 'legacy';
+      }
+    } else {
+      var units = await _storage!.loadUnitsCache(run.runId) ??
+          await _storage!.loadUnitsCache(audioRunId);
+      if (units == null) {
+        final windows = await _storage!.loadWindowsCache(run.runId) ??
+            await _storage!.loadWindowsCache(audioRunId);
+        if (windows == null) return run;
+        units = buildUnitsFromWindows(windows);
+      }
+      clustering = clusterUnits(
+        units,
+        threshold: threshold,
+        centering: centering,
+        maxK: maxK,
+      );
+      effectiveMethod = 'legacy';
+    }
+
+    final reattributedWords =
+        rawWords.isNotEmpty && clustering.segments.isNotEmpty
+            ? attributeWordsToSpeakers(rawWords, clustering.segments)
+            : rawWords;
 
     final updatedSettings = run.settings.copyWith(
+      clusteringMethod: effectiveMethod,
+      exactSpeakers: exactSpeakers,
+      clearExactSpeakers: exactSpeakers == null,
       clusterThreshold: threshold,
       centering: centering,
       maxK: maxK,
@@ -869,6 +983,17 @@ class AppController extends ChangeNotifier {
 
     final logger = RunLogger(_storage!.eventsFile(run.runId));
     logger.log('reclustered', fields: {
+      'method': clustering.stats.method,
+      'exactSpeakers': clustering.stats.exactSpeakers,
+      'windows': clustering.stats.totalWindows,
+      'sampledWindows': clustering.stats.sampledWindows,
+      'samplingStep': clustering.stats.samplingStep,
+      'chosenP': clustering.stats.chosenP,
+      'kmax': clustering.stats.kmax,
+      'kBeforeMergeGuard': clustering.stats.kBeforeMergeGuard,
+      'kAfterMergeGuard': clustering.stats.kAfterMergeGuard,
+      'merges': clustering.stats.merges.map((m) => m.toJson()).toList(),
+      'extraMemoryKb': clustering.stats.extraMemoryKb,
       'threshold': threshold,
       'centering': centering,
       'maxK': maxK,

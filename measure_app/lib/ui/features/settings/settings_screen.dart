@@ -347,25 +347,86 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(fontSize: 12, color: Colors.black54),
               ),
               const SizedBox(height: 16),
-              Text('Clustering threshold t: ${s.clusterThreshold.toStringAsFixed(2)}'),
-              Slider(
-                min: 0.25,
-                max: 1.00,
-                divisions: 15,
-                value: s.clusterThreshold.clamp(0.25, 1.00),
-                label: s.clusterThreshold.toStringAsFixed(2),
-                onChanged: (v) => controller.updateSettings(
-                  s.copyWith(clusterThreshold: double.parse(v.toStringAsFixed(2))),
+              DropdownButtonFormField<String>(
+                key: ValueKey('clustering_${s.clusteringMethod}'),
+                initialValue: s.clusteringMethod,
+                decoration: const InputDecoration(
+                  labelText: 'Clustering method',
+                  helperText:
+                      'Spectral (NME-SC on VAD windows) automatically counts speakers.',
+                  border: OutlineInputBorder(),
                 ),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'spectral',
+                    child: Text('auto (spectral)'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'legacy',
+                    child: Text('legacy (threshold)'),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) {
+                    controller.updateSettings(s.copyWith(clusteringMethod: v));
+                  }
+                },
               ),
-              SwitchListTile(
-                title: const Text('Centring (default off)'),
-                subtitle: const Text(
-                  'l2norm(e - mean(e)). Helps 3–12 speakers, can split 1 speaker.',
+              if (s.clusteringMethod == 'spectral') ...[
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int>(
+                  key: ValueKey('speakers_${s.exactSpeakers ?? 0}'),
+                  initialValue: s.exactSpeakers ?? 0,
+                  decoration: const InputDecoration(
+                    labelText: 'Speakers',
+                    helperText:
+                        'Auto picks the speaker count with NME-SC and the 0.75 merge guard. '
+                        'Exact N skips auto-counting and the merge guard.',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    const DropdownMenuItem(value: 0, child: Text('Auto')),
+                    for (var k = 1; k <= 16; k++)
+                      DropdownMenuItem(value: k, child: Text('Exact $k')),
+                  ],
+                  onChanged: (v) {
+                    if (v == null) return;
+                    if (v == 0) {
+                      controller.updateSettings(
+                        s.copyWith(clearExactSpeakers: true),
+                      );
+                    } else {
+                      controller.updateSettings(s.copyWith(exactSpeakers: v));
+                    }
+                  },
                 ),
-                value: s.centering,
-                onChanged: (v) => controller.updateSettings(s.copyWith(centering: v)),
-              ),
+              ] else ...[
+                const SizedBox(height: 16),
+                Text(
+                  'Clustering threshold t: ${s.clusterThreshold.toStringAsFixed(2)}',
+                ),
+                Slider(
+                  min: 0.25,
+                  max: 1.00,
+                  divisions: 15,
+                  value: s.clusterThreshold.clamp(0.25, 1.00),
+                  label: s.clusterThreshold.toStringAsFixed(2),
+                  onChanged: (v) => controller.updateSettings(
+                    s.copyWith(
+                      clusterThreshold: double.parse(v.toStringAsFixed(2)),
+                    ),
+                  ),
+                ),
+                SwitchListTile(
+                  title: const Text('Centring (default off)'),
+                  subtitle: const Text(
+                    'l2norm(e - mean(e)). Helps 3–12 speakers, can split 1 speaker.',
+                  ),
+                  value: s.centering,
+                  onChanged: (v) =>
+                      controller.updateSettings(s.copyWith(centering: v)),
+                ),
+              ],
               const Divider(height: 28),
               const Text(
                 'Log Export',
