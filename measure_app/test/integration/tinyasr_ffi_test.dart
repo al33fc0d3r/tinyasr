@@ -191,6 +191,7 @@ void main() {
         expect(secondHalf.length, greaterThanOrEqualTo(3));
 
         final summary = res.asrSummary!;
+        expect(summary.enModelLoaded, isTrue);
         expect(summary.segmentCount, equals(2));
         expect(summary.segmentsFallbackRan, equals(2));
         expect(summary.segments[0].enWords, greaterThanOrEqualTo(15));
@@ -198,6 +199,47 @@ void main() {
         expect(summary.segments[1].mlWords, greaterThanOrEqualTo(3));
         expect(summary.segments[1].enWords, equals(0));
         expect(res.modelMemory.length, equals(2));
+      } finally {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      }
+    },
+    skip: dualReady
+        ? false
+        : 'Set TINYASR_TEST_LIB, TINYASR_TEST_ML_MODEL, TINYASR_TEST_EN_MODEL, TINYASR_TEST_VAD.',
+  );
+
+  test(
+    'transcribeSegmentsWithTinyAsr lazy-loads EN model (stays unloaded when ML passes)',
+    () {
+      final tmpDir = Directory.systemTemp.createTempSync('tinyasr_lazy_en_');
+      try {
+        final logger = RunLogger(File(p.join(tmpDir.path, 'lazy.jsonl')));
+        final segments = buildAsrSegments(
+          const [
+            VadSegmentRange(startSample: 12 * 16000, lengthSamples: 8 * 16000),
+          ],
+          audioDurationSec: 20.0,
+        );
+        final res = transcribeSegmentsWithTinyAsr(
+          libraryPath: libPath,
+          mlAsrModelPath: mlModelPath,
+          enAsrModelPath: enModelPath,
+          vadModelPath: vadModelPath,
+          wavPath: enMlWavPath,
+          segments: segments,
+          fallbackMode: 'auto',
+          beam: 1,
+          requestedThreads: 2,
+          pinBigCores: false,
+          logger: logger,
+        );
+
+        final summary = res.asrSummary!;
+        expect(summary.enModelLoaded, isFalse);
+        expect(summary.segmentsFallbackRan, equals(0));
+        expect(summary.segmentsKeptMl, equals(1));
+        expect(res.modelMemory.length, equals(1));
+        expect(res.modelMemory.single.model, equals('tinyasr_ml'));
       } finally {
         if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
       }
